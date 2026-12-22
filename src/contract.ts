@@ -16,11 +16,11 @@ export const contract = defineFeatureContract({
         { persona: Type.Optional(Type.String({ maxLength: 128 })) },
         { additionalProperties: false },
       ),
-      output: Type.Object({ sessionToken: Type.String() }),
+      output: Type.Object({ sessionToken: Type.String(), idleVideoUrl: Type.Optional(Type.String()) }),
     },
     reply: {
       kind: "action",
-      description: "Run one user turn in the given session (default: the agent's main session); return reply text for Anam to speak.",
+      description: "Run one user turn in the given session (default: the agent's main session); return the reply text and how many reply_chunk events carried it.",
       input: Type.Object(
         {
           text: Type.String({ minLength: 1, maxLength: 8000 }),
@@ -30,7 +30,7 @@ export const contract = defineFeatureContract({
         },
         { additionalProperties: false },
       ),
-      output: Type.Object({ text: Type.String() }),
+      output: Type.Object({ text: Type.String(), pieces: Type.Integer({ minimum: 0 }) }),
     },
     interrupt: {
       kind: "action",
@@ -74,8 +74,6 @@ export const contract = defineFeatureContract({
     },
   },
   events: {
-    // Visible reply text as it is produced (commentary before tool
-    // calls), so speech starts before the whole turn finishes.
     reply_chunk: Type.Object({
       turnId: Type.String(),
       text: Type.String(),

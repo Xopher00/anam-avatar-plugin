@@ -1,0 +1,486 @@
+// Anam hears, speaks and stops its own voice when the user talks. This
+// decides what the agent runs, when text is sent, and when to switch.
+import { IDLE_MS, IdleTimer, Timers, formatClock, isSpeechActivity, type Clock } from "./call-logic.js";
+import { TokenStore, type SessionToken } from "./token-store.js";
+
+// Anam's free plan ends a session at 180 s.
+export const PREFETCH_AT_MS = 120_000;
+export const SWITCH_FROM_MS = 150_000;
+export const SWITCH_LATEST_MS = 172_000;
+// Anam closes a talk stream after 15 s without text.
+export const STREAM_GAP_MS = 10_000;
+export const NOISE_MS = 1_500;
+// A shorter session counts as a failed connection, so a broken service
+// cannot use up tokens.
+const HEALTHY_SESSION_MS = 60_000;
+const MAX_FAILURES = 2;
+const CONNECT_TIMEOUT_MS = 30_000;
+const WORDS_TIMEOUT_MS = 4_000;
+const SPEECH_END_TIMEOUT_MS = 30_000;
+const LATE_PIECES_MS = 2_000;
+
+export interface Persona { id: string; label: string }
+export type CallState = "off" | "connecting" | "live";
+
+export interface CallRecord {
+  kind: "start" | "end";
+  durationSec?: number;
+  reason?: string;
+  transcript?: string;
+  anamSessionIds?: string[];
+}
+
+export interface CallDeps {
+  clock: Clock;
+  toFrame(message: Record<string, unknown>): void;
+  mint(personaId: string): Promise<SessionToken>;
+  reply(input: { text: string; turnId: string }): Promise<{ text: string; pieces: number }>;
+  interrupt(turnId: string): Promise<unknown>;
+  record(record: CallRecord): void;
+  onState(state: CallState): void;
+  onStatus(text: string): void;
+  onCaption(text: string): void;
+  log(text: string): void;
+}
+
+export interface FrameMessage {
+  type?: string;
+  session?: number;
+  sessionId?: string;
+  reason?: string;
+  details?: string;
+  message?: string;
+  text?: string;
+  turnId?: string;
+  count?: number;
+  lastRole?: string;
+}
+
+interface Line { who: string; text: string }
+interface Turn {
+  id: string;
+  prompt: string;
+  line: Line | null;
+  pieces: number;
+  cancelled: boolean;
+  onPiece?: () => void;
+}
+/** Text to speak, or the end of a reply when there is no text. */
+interface Piece { turn: Turn; text?: string }
+
+export class CallSession {
+  private state: CallState = "off";
+  private persona: Persona = { id: "main", label: "main" };
+  private muted = false;
+  private startedAt = 0;
+  private timers: Timers;
+  private idle: IdleTimer;
+  private tokens: TokenStore;
+  private idleVideoUrl: string | undefined;
+
+  private session = 0;
+  private ready = false;
+  private readyAt = 0;
+  private failures = 0;
+  private switchDue = false;
+  private switchForced = false;
+
+  private turnCount = 0;
+  private turn: Turn | null = null;
+  private waiting: string[] = [];
+
+  private outbox: Piece[] = [];
+  private openTurn: Turn | null = null;
+  private speaking: Turn | null = null;
+  private speakingUntil = 0;
+  private userSpeaking = false;
+  private held = false;
+  private awaitingWords = false;
+  private speechEndedAt = 0;
+  private lastReplyMs = 0;
+
+  private lines: Line[] = [];
+  private anamSessionIds: string[] = [];
+  private historyCount = 0;
+
+  constructor(private deps: CallDeps) {
+    this.timers = new Timers(deps.clock);
+    this.idle = new IdleTimer(IDLE_MS, () => this.end("idle"), deps.clock);
+    this.tokens = new TokenStore(deps.clock, (persona) => deps.mint(persona), (token) => {
+      this.idleVideoUrl = token.idleVideoUrl;
+      this.showIdleVideo();
+    });
+  }
+
+  get active(): boolean { return this.state !== "off"; }
+
+  setPersona(persona: Persona) {
+    this.persona = persona;
+    this.prefetch();
+  }
+
+  frameReady() { this.showIdleVideo(); }
+
+  setMuted(muted: boolean) {
+    this.muted = muted;
+    this.deps.toFrame({ type: muted ? "anam:mute" : "anam:unmute" });
+  }
+
+  start() {
+    if (this.active) return;
+    this.turn = null;
+    this.waiting = [];
+    this.lines = [];
+    this.anamSessionIds = [];
+    this.failures = 0;
+    this.lastReplyMs = 0;
+    this.historyCount = 0;
+    this.startedAt = this.deps.clock.now();
+    this.setState("connecting");
+    this.deps.onStatus("Connecting…");
+    this.deps.onCaption("");
+    void this.connect();
+  }
+
+  type(text: string) {
+    if (this.state === "live") this.words(text);
+  }
+
+  /** The agent's accepted run goes on; its answer lands in the chat. */
+  end(reason: string) {
+    if (!this.active) return;
+    this.session++;
+    this.resetSpeech();
+    this.outbox = [];
+    this.timers.disarmAll();
+    this.idle.cancel();
+    this.deps.toFrame({ type: "anam:stop" });
+    this.deps.log(`call ended: ${reason}; Anam's last session had ${this.historyCount} messages, the call record has ${this.lines.length} lines`);
+    this.setState("off");
+    this.deps.onStatus(`Call ended (${reason})`);
+    this.deps.record({
+      kind: "end",
+      durationSec: (this.deps.clock.now() - this.startedAt) / 1000,
+      reason: reason.slice(0, 300),
+      transcript: this.lines.map((line) => `${line.who}: ${line.text.trim()}`).join("\n").slice(0, 11_000),
+      anamSessionIds: this.anamSessionIds.slice(-32),
+    });
+  }
+
+  replyPiece(turnId: string, text: string) {
+    const turn = this.turn;
+    if (turn?.id !== turnId) return;
+    turn.pieces++;
+    if (!turn.cancelled) this.outbox.push({ turn, text });
+    turn.onPiece?.();
+    this.flush();
+  }
+
+  frameMessage(message: FrameMessage) {
+    if (!this.active) return;
+    // Words can cross with the start of the next session.
+    const lateWords = message.type === "anam:user" && message.session === this.session - 1;
+    if (message.session !== this.session && !lateWords) return;
+    if (isSpeechActivity(message.type)) this.idle.reset();
+    switch (message.type) {
+      case "anam:connected": return this.onReady(message.sessionId ?? "");
+      case "anam:ended": return this.onClosed(message.reason ?? "closed", message.details);
+      case "anam:error": return this.onError(message.message ?? "unknown error");
+      case "anam:speech-started": return this.onUserSpeech(true);
+      case "anam:speech-ended": return this.onUserSpeech(false);
+      case "anam:user": return message.text?.trim() ? this.words(message.text.trim()) : undefined;
+      case "anam:talk-sent": return this.onTalkSent();
+      case "anam:interrupted": return this.onInterrupted(message.turnId);
+      case "anam:delivery-failed": return this.onDeliveryFailed(message);
+      case "anam:history": return this.onHistory(message);
+    }
+  }
+
+  private async connect() {
+    const mine = ++this.session;
+    let token: string;
+    try {
+      token = await this.tokens.take(this.persona.id);
+    } catch (error) {
+      if (mine === this.session) this.connectionFailed(`no session token: ${String(error)}`);
+      return;
+    }
+    if (mine !== this.session) return;
+    this.deps.toFrame({ type: "anam:start", token, session: mine, muted: this.muted });
+    this.timers.arm("connect", CONNECT_TIMEOUT_MS, () => this.connectionFailed("face did not connect in 30s"));
+  }
+
+  private onReady(sessionId: string) {
+    this.timers.disarm("connect");
+    this.ready = true;
+    this.readyAt = this.deps.clock.now();
+    this.historyCount = 0;
+    if (sessionId) this.anamSessionIds.push(sessionId);
+    if (this.state === "connecting") {
+      this.setState("live");
+      this.idle.arm();
+      this.deps.onCaption(`You're talking to ${this.persona.label}. Just speak.`);
+      this.deps.record({ kind: "start" });
+    }
+    this.timers.arm("prefetch", PREFETCH_AT_MS, () => this.prefetch());
+    this.timers.arm("switch", SWITCH_FROM_MS, () => {
+      this.switchDue = true;
+      this.prefetch();
+      this.maybeSwitch();
+    });
+    this.timers.arm("force", SWITCH_LATEST_MS, () => {
+      this.switchForced = true;
+      this.maybeSwitch();
+    });
+    this.tick();
+    this.flush();
+  }
+
+  private maybeSwitch() {
+    if (this.state !== "live" || !this.ready || !this.switchDue) return;
+    if (!this.tokens.has(this.persona.id)) return;
+    const busy = this.userSpeaking || this.held || this.awaitingWords || this.speaking || this.openTurn;
+    if (busy && !this.switchForced) return;
+    this.deps.log(`switching session after ${this.sessionAgeSec()}s${busy ? " (no pause found)" : ""}`);
+    this.failures = 0;
+    this.reconnect();
+  }
+
+  private reconnect() {
+    this.resetSpeech();
+    this.timers.disarmAll();
+    this.deps.onStatus("One moment…");
+    void this.connect();
+  }
+
+  private onClosed(reason: string, details?: string) {
+    const healthy = this.ready && this.deps.clock.now() - this.readyAt >= HEALTHY_SESSION_MS;
+    const text = details ? `${reason}: ${details}` : reason;
+    this.deps.log(`Anam closed the session after ${this.sessionAgeSec()}s: ${text}`);
+    if (/MICROPHONE/.test(reason)) return this.end(text);
+    if (!healthy) return this.connectionFailed(text);
+    this.failures = 0;
+    this.reconnect();
+  }
+
+  private onError(message: string) {
+    this.deps.log(`frame error: ${message}`);
+    if (this.ready) return this.deps.onCaption(message);
+    if (/permission|NotAllowed/i.test(message)) return this.end(message);
+    this.connectionFailed(message);
+  }
+
+  private connectionFailed(reason: string) {
+    this.failures++;
+    if (this.state === "connecting" || this.failures >= MAX_FAILURES) return this.end(reason);
+    this.reconnect();
+  }
+
+  private prefetch() {
+    this.tokens.prefetch(this.persona.id).then(
+      () => this.maybeSwitch(),
+      (error) => this.deps.log(`token prefetch failed: ${String(error)}`),
+    );
+  }
+
+  private words(text: string) {
+    this.lines.push({ who: "You", text });
+    this.deps.onCaption(`You: ${text}`);
+    this.awaitingWords = false;
+    this.timers.disarm("words");
+    if (!this.userSpeaking) {
+      this.held = false;
+      this.timers.disarm("hold");
+    }
+    this.stopVoice();
+    this.outbox = [];
+    if (!this.turn) return void this.run(text);
+    this.waiting.push(text);
+    if (this.turn.cancelled) return;
+    this.turn.cancelled = true;
+    this.deps.interrupt(this.turn.id).catch((error) => this.deps.log(`interrupt failed: ${String(error)}`));
+  }
+
+  private async run(prompt: string) {
+    const turn: Turn = {
+      id: `turn-${this.deps.clock.now()}-${++this.turnCount}`,
+      prompt, line: null, pieces: 0, cancelled: false,
+    };
+    this.turn = turn;
+    try {
+      const reply = await this.deps.reply({ text: prompt, turnId: turn.id });
+      await this.latePieces(turn, reply.pieces);
+      if (!turn.pieces && !turn.cancelled && reply.text) this.outbox.push({ turn, text: reply.text });
+    } catch (error) {
+      if (!turn.cancelled) this.deps.onCaption(String(error));
+    }
+    if (this.turn !== turn) return;
+    this.turn = null;
+    if (!turn.cancelled) {
+      this.outbox.push({ turn });
+      this.flush();
+    }
+    if (!this.waiting.length || this.state !== "live") return;
+    // Nothing of that answer was heard, so its question still stands.
+    const unanswered = turn.cancelled && !turn.line ? [turn.prompt] : [];
+    const next = [...unanswered, ...this.waiting].join("\n");
+    this.waiting = [];
+    void this.run(next);
+  }
+
+  /** Pieces travel as events and can land after the reply itself. */
+  private latePieces(turn: Turn, expected: number): Promise<void> {
+    if (turn.pieces >= expected) return Promise.resolve();
+    return new Promise((resolve) => {
+      const timeout = this.deps.clock.set(resolve, LATE_PIECES_MS);
+      turn.onPiece = () => {
+        if (turn.pieces < expected) return;
+        this.deps.clock.clear(timeout);
+        resolve();
+      };
+    });
+  }
+
+  private flush() {
+    while (this.outbox.length && this.ready && !this.held && !this.userSpeaking) {
+      const { turn, text } = this.outbox[0];
+      if (text !== undefined && turn !== this.openTurn) {
+        // One voice at a time, and nothing new on a session about to end.
+        if (this.speaking || this.switchDue) break;
+        this.openTurn = turn;
+      }
+      this.outbox.shift();
+      if (text !== undefined) this.say(turn, text);
+      else if (turn === this.openTurn) this.closeStream();
+    }
+    this.maybeSwitch();
+  }
+
+  private say(turn: Turn, text: string) {
+    this.deps.toFrame({ type: "anam:talk-chunk", turnId: turn.id, text });
+    if (!turn.line) {
+      turn.line = { who: this.persona.label, text: "" };
+      this.lines.push(turn.line);
+    }
+    turn.line.text += text;
+    this.deps.onCaption(`${turn.line.who}: ${turn.line.text.trim()}`);
+    this.speaking = turn;
+    // Anam reports the end of speech; this estimate covers a lost report.
+    const now = this.deps.clock.now();
+    this.speakingUntil = Math.max(now, this.speakingUntil) + text.length * 80;
+    this.timers.arm("voice", this.speakingUntil - now + 5_000, () => this.voiceDone());
+    this.timers.arm("gap", STREAM_GAP_MS, () => {
+      this.closeStream();
+      this.flush();
+    });
+  }
+
+  private closeStream() {
+    if (!this.openTurn) return;
+    this.deps.toFrame({ type: "anam:talk-end", turnId: this.openTurn.id });
+    this.openTurn = null;
+    this.timers.disarm("gap");
+  }
+
+  private voiceDone() {
+    this.speaking = null;
+    this.speakingUntil = 0;
+    this.timers.disarm("voice");
+    this.flush();
+  }
+
+  private cutVoice() {
+    if (this.speaking?.line) this.speaking.line.text += " [interrupted]";
+    this.speaking = null;
+    this.speakingUntil = 0;
+    this.openTurn = null;
+    this.timers.disarm("voice");
+    this.timers.disarm("gap");
+  }
+
+  // Anam has normally stopped by itself when words arrive. This covers
+  // typed words and an interruption that Anam did not report.
+  private stopVoice() {
+    if (!this.speaking) return;
+    this.deps.toFrame({ type: "anam:interrupt" });
+    this.cutVoice();
+  }
+
+  private onUserSpeech(started: boolean) {
+    this.userSpeaking = started;
+    if (started) return this.timers.arm("hold", SPEECH_END_TIMEOUT_MS, () => this.release());
+    this.speechEndedAt = this.deps.clock.now();
+    this.awaitingWords = true;
+    this.timers.arm("words", WORDS_TIMEOUT_MS, () => {
+      this.awaitingWords = false;
+      this.maybeSwitch();
+    });
+    this.holdBriefly();
+  }
+
+  private holdBriefly() {
+    this.held = true;
+    this.timers.arm("hold", NOISE_MS, () => this.release());
+  }
+
+  private release() {
+    this.userSpeaking = false;
+    this.held = false;
+    this.flush();
+  }
+
+  private onInterrupted(turnId?: string) {
+    if (!turnId || this.speaking?.id !== turnId) return;
+    this.cutVoice();
+    if (!this.userSpeaking) this.holdBriefly();
+  }
+
+  private onDeliveryFailed(message: FrameMessage) {
+    this.deps.log(`speech not delivered: ${message.message ?? "not confirmed by Anam"}`);
+    if (!message.turnId || this.speaking?.id !== message.turnId) return;
+    this.deps.onCaption("Part of the reply was not spoken. It is in the chat.");
+    this.cutVoice();
+    this.flush();
+  }
+
+  private onTalkSent() {
+    if (!this.speechEndedAt) return;
+    this.lastReplyMs = this.deps.clock.now() - this.speechEndedAt;
+    this.speechEndedAt = 0;
+  }
+
+  private onHistory(message: FrameMessage) {
+    this.historyCount = message.count ?? 0;
+    if (message.lastRole === "persona" && !this.openTurn) this.voiceDone();
+  }
+
+  private resetSpeech() {
+    this.cutVoice();
+    this.ready = false;
+    this.switchDue = false;
+    this.switchForced = false;
+    this.userSpeaking = false;
+    this.held = false;
+    this.awaitingWords = false;
+  }
+
+  private setState(state: CallState) {
+    this.state = state;
+    this.deps.onState(state);
+  }
+
+  private tick() {
+    const elapsed = formatClock(this.deps.clock.now() - this.startedAt);
+    const reply = this.lastReplyMs ? ` · last reply ${(this.lastReplyMs / 1000).toFixed(1)}s` : "";
+    this.deps.onStatus(`Live ${elapsed}${reply} · idle ends in ${formatClock(this.idle.remainingMs())} of silence`);
+    this.timers.arm("tick", 1_000, () => this.tick());
+  }
+
+  private showIdleVideo() {
+    if (this.idleVideoUrl) this.deps.toFrame({ type: "anam:idle-video", url: this.idleVideoUrl });
+  }
+
+  private sessionAgeSec(): number {
+    return this.ready ? Math.round((this.deps.clock.now() - this.readyAt) / 1000) : 0;
+  }
+}

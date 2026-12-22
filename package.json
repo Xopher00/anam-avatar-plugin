@@ -1,6 +1,6 @@
 {
   "name": "openclaw-plugin-anam-avatar",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "type": "module",
   "private": true,
   "scripts": {
@@ -23,7 +23,7 @@
   },
   "devDependencies": {
     "esbuild": "0.28.2",
-    "openclaw": "latest",
+    "openclaw": "2026.12.15",
     "typescript": "7.0.2"
   },
   "openclaw": {

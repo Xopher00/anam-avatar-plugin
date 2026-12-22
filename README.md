@@ -1,65 +1,75 @@
 # Anam Avatar
 
-OpenClaw feature plugin: the Anam face for your agent.
+An OpenClaw plugin that gives your agent an Anam face and voice. You
+talk to it in a video call; your agent answers.
 
-Client-side custom LLM: Anam is face, ears and voice. Completed
-user turns run in the chat session the call panel was opened from;
-the sidebar page uses the agent's main session
-(`agent:<agentId>:main`). Text, TTS and face are one conversation.
-Replies are spoken through an SDK talk stream (one stream per
-reply), so interruption and delivery failure are the SDK's.
+Anam hears you, speaks, and shows the face. Your OpenClaw agent does the
+thinking. Each thing you say runs in the chat you opened the call from.
+From the sidebar page it runs in the agent's main session
+(`agent:<agentId>:main`).
 
-Behaviour contract:
+## How a call behaves
 
-- The Anam SDK owns call state, speech, interruption, delivery and
-  history. The plugin forwards SDK events; it keeps no parallel
-  call state machine, talk queue or transcript ledger.
-- Starting a session tears the previous client down first
-  (`removeListener` + `stopStreaming`). Owner stop does the same
-  and never remints.
-- Only a server close (`CONNECTION_CLOSED_CODE_SERVER_CLOSED_CONNECTION`,
-  the session cap / account switch) remints, using a token
-  pre-minted on panel open and after each `SESSION_READY`. Every
-  other close ends the call with its reason in the record. A reply
-  whose delivery fails during that remint is re-sent once on the
-  new session, never more.
-- Idle ends the call after 300 s without SDK speech or talk-stream
-  activity; nothing else re-arms the clock. The status line shows
-  the countdown and the last reply's speech-end to talk-sent time.
-- Every call writes its record into the session it ran in: a
-  "Video call with … started" marker on connect, and on end (any
-  reason) duration, end reason, Anam session ids and the transcript
-  concatenated from the SDK's per-session history. Search
-  "video call" to find it.
-- A turn whose session changed under it (`/reset` mid-call) is
-  retried once against the fresh session id.
+**Replies.** The agent's text goes to Anam as it is written, so speech
+starts before the reply is complete. `[[directive]]` tags and voice ids
+are removed first. After 10 seconds without new text, for example during
+a slow tool, the speech stream is closed and the next text opens a new
+one. Anam closes a silent stream itself after 15 seconds.
 
-Supply mints session tokens from the pooled Anam accounts. No
-endpoint is registered with Anam, so new pool accounts need no
-setup.
+**Interrupting.** Anam stops speaking when it hears you. The plugin
+cancels the agent only when Anam recognises words, so a cough cancels
+nothing. Your new words run when the cancelled answer has stopped. If
+you had heard none of that answer, your earlier words are sent again
+with the new ones.
 
-Named limitations:
+**Longer than 3 minutes.** Anam's free plan ends a session after 3
+minutes and allows one session at a time. From 2:30 the plugin changes
+to a new session at the first pause, and at 2:52 without one. There is a
+short gap in which you are not heard: the status shows "One moment…" and
+the avatar's idle video plays. A reply that has not begun waits for the
+new session. Two failed connections in a row end the call.
 
-- `runEmbeddedAgent` exposes no reply partials, so a completed
-  reply is one talk-stream chunk; first-audio latency is the
-  model/context turn time, shown in the status line.
-- OpenClaw 2026.12.15 exposes no session-transcript append API to
-  plugins, so the call record is written as an explicit agent turn
-  whose acknowledgement is discarded. It costs a model call at
-  call start and end.
-- SDK 4.30.1 has no persona-speech event; idle re-arms on user
-  speech and talk-stream sending/interruption.
-- Presented-text truth (Anam's per-session transcript fetch and
-  delete, data-retention choice at mint) is supply-side work not
-  yet done; the record uses SDK history as reported.
+**Ending.** Five minutes without speech end the call. The agent finishes
+work it has already accepted, and the answer appears in the chat.
 
-The call runs in a plugin-served iframe document
-(`/plugins/anam-avatar/call`) with its own CSP, because the Control
-UI shell CSP blocks the Anam SDK. It renders full-bleed inside the
-plugin page; there is no separate tab.
+**Record.** The chat gets "Video call with … started" when the call
+connects. When it ends, the chat gets the duration, the reason, the Anam
+session ids and the transcript. Search for "video call".
 
-Settings in openclaw.json, `plugins.entries.anam-avatar.config`:
-`supplyUrl` and `personas` (id, label, agentId). See RESEARCH.md.
+## Settings
 
-Build: `npm ci --ignore-scripts && npm run build`. Tests:
-`npm test` (node:test, fake SDK client, no new dependencies).
+In `openclaw.json`, under `plugins.entries.anam-avatar.config`:
+
+| Setting | Meaning |
+|---|---|
+| `supplyUrl` | Address that returns a session token |
+| `personas` | List of `id`, `label` and `agentId`. `id` names the face and voice at the supply; `agentId` is the agent that answers |
+
+The supply receives `POST {"man": "<persona id>"}` and returns
+`{"sessionToken": "…", "idleVideoUrl": "https://…"}`. The video is
+optional. Without one, the last live picture is shown during a change of
+session. If `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` are set,
+they are sent as Cloudflare Access headers.
+
+## Known limits
+
+- A change of session at 2:52 can cut a sentence. The full text is in
+  the chat.
+- Words that Anam did not speak because of a noise are not repeated.
+- The browser console shows each session's length and why it closed.
+  Lines start with `anam-avatar:`.
+
+## Development
+
+Needs Node 24. `npm ci --ignore-scripts`, then `npm test` and
+`npm run build`. A commit on `main` publishes the package as the release
+`build-<commit>`.
+
+| File | Job |
+|---|---|
+| `src/index.ts` | Runs in the gateway: agent turns, tokens, call record |
+| `src/control-ui.ts` | The call screen |
+| `src/call-session.ts` | One call: turns, speech, change of session |
+| `src/call-frame.ts`, `src/call-logic.ts` | The page that runs the Anam SDK. It has its own security policy because the Control UI's policy blocks the SDK |
+
+Background and sources: `RESEARCH.md`.

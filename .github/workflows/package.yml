@@ -3,12 +3,13 @@ name: package
 on:
   push:
     branches: [main]
+  pull_request:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  package:
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -16,16 +17,34 @@ jobs:
         with:
           node-version: 24.22.1
           cache: npm
-      - name: Build and pack
+      - name: Test, build and pack
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
+          npm test
           npm run build
           npm pack
           mv ./*.tgz package.tgz
           sha256sum package.tgz | cut -d' ' -f1 > package.tgz.sha256
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: package
+          path: package.tgz*
+
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: package
       - name: Publish release for this commit
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           tag="build-${GITHUB_SHA}"
           if gh release view "$tag" >/dev/null 2>&1; then
@@ -33,6 +52,7 @@ jobs:
             exit 0
           fi
           gh release create "$tag" package.tgz package.tgz.sha256 \
+            --target "$GITHUB_SHA" \
             --prerelease \
             --title "$tag" \
             --notes "Prebuilt plugin package for ${GITHUB_SHA}."

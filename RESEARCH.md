@@ -5,9 +5,36 @@ OpenClaw docs shipped with 2026.12.10 (feature-plugins, nodes/talk,
 nodes/talk/client-ui, concepts/multi-agent), the LemonSlice OpenClaw
 Avatar plugin on ClawHub, and the Anam JS SDK type definitions.
 
+## Anam's own documentation, read 2026-12-22
+
+- [Client-side custom LLM recipe](https://anam.ai/cookbook/custom-llm-client-side):
+  the same design as this plugin. It forwards each piece of the reply to
+  a talk stream, then ends the stream.
+- [Talk commands](https://anam.ai/docs/javascript-sdk/reference/talk-commands)
+  and the README of SDK 4.30.1: a stream without text for 15 s is
+  closed; an interruption carries the stream's correlation id and can
+  arrive late; `CONNECTION_CLOSED` ends every open stream without a
+  delivery failure.
+- [Interrupting](https://anam.ai/docs/javascript-sdk/reference/interrupt-command):
+  Anam stops the persona when the user speaks. Stopping the LLM is ours.
+- [Speech events](https://anam.ai/blog/speech-detection-events-conversational-ai):
+  `USER_SPEECH_STARTED` fires on sound, before any words.
+- [Session duration](https://anam.ai/docs/personas/session/duration) and
+  [pricing](https://anam.ai/pricing): 3 minutes and one session at a time
+  on Free.
+- [Get avatar](https://anam.ai/docs/api-reference/avatars/get-avatar):
+  `idleVideoUrl` is a muted idle loop; the link expires after 1 hour.
+
+`anam.ai` did not answer from the laptop, so its pages were read through
+search extracts. The recipe and the SDK were read in full.
+
 ## What exists already
 
 ### LemonSlice OpenClaw Avatar (ClawHub: @lemonsliceai/openclaw-avatar)
+Its source was not available on 2026-12-22: the repository is private or
+gone, and [a ClawHub issue](https://github.com/openclaw/clawhub/issues/5258)
+says the plugin is being retired. The notes below are from 2026-12-21.
+
 The established avatar plugin. FaceTime-style floating avatar with
 picture-in-picture, voice-to-voice, lip sync. Architecture:
 - Session UI served by the plugin itself at `/plugins/openclaw-avatar/`

@@ -5,7 +5,14 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
 import { contract } from "./contract.js";
-import { formatDuration, isSessionChangedError, speechText } from "./call-logic.js";
+import {
+  ReplyText,
+  SpeechFilter,
+  formatDuration,
+  isSessionChangedError,
+  speechText,
+  type AssistantEventData,
+} from "./call-logic.js";
 
 // Plugin settings live in openclaw.json under
 // plugins.entries.anam-avatar.config: supplyUrl and personas. A
@@ -27,7 +34,8 @@ const CALL_CSP = [
   "default-src 'none'",
   "script-src 'self'",
   "connect-src https://api.anam.ai https://connect.anam.ai wss://connect.anam.ai",
-  "media-src 'self' blob:",
+  // Anam's storage for idle videos, as returned by its avatar API.
+  "media-src 'self' blob: https://anam-prod.3b4e2c62766b488dfadbba0f05120797.r2.cloudflarestorage.com",
   "img-src 'self' data: blob:",
   "style-src 'unsafe-inline'",
   "base-uri 'none'",
@@ -97,6 +105,7 @@ export default defineFeaturePlugin({
       if (!key.startsWith(`agent:${agentId}:`)) {
         throw new Error(`anam-avatar: session ${key} does not belong to agent ${agentId}`);
       }
+      let spoken = false;
       const attempt = async () => {
         const entry = await api.runtime.agent.session.getSessionEntryAsync({ agentId, sessionKey: key });
         if (!entry?.sessionId) throw new Error(`anam-avatar: no session found for ${key}`);
@@ -106,43 +115,35 @@ export default defineFeaturePlugin({
           activeRuns.set(turnId, run);
         }
         const runId = randomUUID();
-        // Assistant deltas go straight to Anam's talk stream;
-        // the SDK synthesizes. No local sentence chunking.
-        // Assistant events carry either a delta or cumulative
-        // text; reading only delta made replies batch-mode when
-        // the producer sent cumulative text.
-        let cumulative = "";
+        const replyText = new ReplyText();
+        const filter = new SpeechFilter();
+        const aborted = () => Boolean(turnId && activeRuns.get(turnId)?.controller.signal.aborted);
+        const emit = (text: string) => {
+          if (!onChunk || !text || aborted()) return;
+          spoken ||= Boolean(text.trim());
+          onChunk(text);
+        };
         const stopEvents = onChunk
           ? api.runtime.events.onAgentEvent((event) => {
-              const e = event as {
-                runId?: string; stream?: string;
-                data?: { delta?: string; text?: string; replace?: boolean };
-              };
+              const e = event as { runId?: string; stream?: string; data?: AssistantEventData };
               if (e.runId !== runId || e.stream !== "assistant") return;
-              if (turnId && activeRuns.get(turnId)?.controller.signal.aborted) return;
-              let delta = e.data?.delta ?? "";
-              if (!delta && typeof e.data?.text === "string") {
-                if (e.data.replace || !e.data.text.startsWith(cumulative)) cumulative = "";
-                delta = e.data.text.slice(cumulative.length);
-                cumulative = e.data.text;
-              } else if (e.data?.replace) cumulative = "";
-              const clean = speechText(delta);
-              if (clean) onChunk!(clean);
+              emit(filter.push(replyText.next(e.data ?? {})));
             })
           : undefined;
         try {
-        const result = await api.runtime.agent.runEmbeddedAgent({
-          agentId,
-          sessionKey: key,
-          sessionId: entry.sessionId,
-          runId,
-          workspaceDir: api.runtime.agent.resolveAgentWorkspaceDir(api.config, agentId),
-          timeoutMs: api.runtime.agent.resolveAgentTimeoutMs({ cfg: api.config }),
-          abortSignal: turnId ? activeRuns.get(turnId)?.controller.signal : undefined,
-          prompt,
-          config: api.config,
-        } as Parameters<typeof api.runtime.agent.runEmbeddedAgent>[0]);
-        return { sessionId: entry.sessionId as string, result };
+          const result = await api.runtime.agent.runEmbeddedAgent({
+            agentId,
+            sessionKey: key,
+            sessionId: entry.sessionId,
+            runId,
+            workspaceDir: api.runtime.agent.resolveAgentWorkspaceDir(api.config, agentId),
+            timeoutMs: api.runtime.agent.resolveAgentTimeoutMs({ cfg: api.config }),
+            abortSignal: turnId ? activeRuns.get(turnId)?.controller.signal : undefined,
+            prompt,
+            config: api.config,
+          } as Parameters<typeof api.runtime.agent.runEmbeddedAgent>[0]);
+          emit(filter.flush());
+          return { sessionId: entry.sessionId as string, result };
         } finally {
           if (typeof stopEvents === "function") stopEvents();
         }
@@ -150,7 +151,8 @@ export default defineFeaturePlugin({
       try {
         return (await attempt()).result;
       } catch (error) {
-        if (!isSessionChangedError(error)) throw error;
+        // A second run after speech began would say the start again.
+        if (spoken || !isSessionChangedError(error)) throw error;
         const before = await api.runtime.agent.session
           .getSessionEntryAsync({ agentId, sessionKey: key })
           .catch(() => null);
@@ -164,22 +166,21 @@ export default defineFeaturePlugin({
     return {
       async reply({ text, persona, sessionKey, turnId }: { text: string; persona?: string; sessionKey?: string; turnId?: string }) {
         if (turnId) activeRuns.set(turnId, { controller: new AbortController() });
+        let pieces = 0;
+        const sendPiece = (chunk: string) => {
+          pieces++;
+          events.emit("reply_chunk", { turnId: turnId!, text: chunk });
+        };
         try {
-          const result = await runTurn(
-            persona,
-            sessionKey,
-            text,
-            turnId ? (chunk) => events.emit("reply_chunk", { turnId, text: chunk }) : undefined,
-            turnId,
-          );
-          if (turnId && activeRuns.get(turnId)?.controller.signal.aborted) return { text: "" };
+          const result = await runTurn(persona, sessionKey, text, turnId ? sendPiece : undefined, turnId);
+          if (turnId && activeRuns.get(turnId)?.controller.signal.aborted) return { text: "", pieces: 0 };
           const payloads = (result as { payloads?: Array<{ text?: string }> }).payloads ?? [];
-          const replyText = speechText(payloads.map((x) => x.text ?? "").join("\n"));
-          if (!replyText) throw new Error("anam-avatar: agent returned no text");
-          return { text: replyText };
+          const replyText = speechText(payloads.map((x) => x.text ?? "").join("\n")).trim();
+          if (!replyText && !pieces) throw new Error("anam-avatar: agent returned no text");
+          return { text: replyText, pieces };
         } catch (error) {
           // An interrupted turn is not a failure to report.
-          if (turnId && activeRuns.get(turnId)?.controller.signal.aborted) return { text: "" };
+          if (turnId && activeRuns.get(turnId)?.controller.signal.aborted) return { text: "", pieces: 0 };
           throw error;
         } finally {
           if (turnId) activeRuns.delete(turnId);
@@ -262,9 +263,6 @@ export default defineFeaturePlugin({
         const headers: Record<string, string> = {
           "Content-Type": "application/json",
         };
-        if (process.env.AGENT_TOKEN) {
-          headers.Authorization = `Bearer ${process.env.AGENT_TOKEN}`;
-        }
         if (process.env.CF_ACCESS_CLIENT_ID && process.env.CF_ACCESS_CLIENT_SECRET) {
           headers["CF-Access-Client-Id"] = process.env.CF_ACCESS_CLIENT_ID;
           headers["CF-Access-Client-Secret"] = process.env.CF_ACCESS_CLIENT_SECRET;
@@ -304,8 +302,8 @@ export default defineFeaturePlugin({
           },
         );
         if (status < 200 || status >= 300) throw new Error(`supply ${status}: ${text}`);
-        const data = JSON.parse(text) as { sessionToken: string };
-        return { sessionToken: data.sessionToken };
+        const { sessionToken, idleVideoUrl } = JSON.parse(text) as { sessionToken: string; idleVideoUrl?: string | null };
+        return { sessionToken, ...(idleVideoUrl ? { idleVideoUrl } : {}) };
       },
     };
   },
