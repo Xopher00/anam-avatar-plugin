@@ -1,14 +1,27 @@
 import { defineControlUiPlugin } from "openclaw/plugin-sdk/control-ui";
 import { createFeatureClient } from "openclaw/plugin-sdk/feature-contract";
 import { contract } from "./contract.js";
+import {
+  IDLE_MS,
+  IdleTimer,
+  ResendOnce,
+  formatClock,
+  formatTranscript,
+  isSpeechActivity,
+  shouldRemint,
+  type HistoryMessage,
+  type HistorySegment,
+} from "./call-logic.js";
 import "./control-ui.css";
 
 // The Anam SDK cannot run in this page: the Control UI shell CSP blocks
 // its fetch to api.anam.ai (measured 2026-12-20, the Dec 14
 // "Failed to start session"). The call runs in an iframe document the
-// plugin serves itself, with its own CSP; this page only mints the
-// token and forwards turns through the feature operations.
-
+// plugin serves itself, with its own CSP; this page mints tokens,
+// forwards turns, and keeps the call record. SDK events forwarded by
+// the frame are the call state — this page keeps no parallel model,
+// only UI facts (panel open, owner pressed stop) and the history
+// segments the SDK reported.
 
 export default defineControlUiPlugin({
   id: contract.pluginId,
@@ -21,8 +34,9 @@ export default defineControlUiPlugin({
     const mountCall = (container: HTMLElement, host: Parameters<typeof createFeatureClient>[1], sessionKey?: string) => {
         const feature = createFeatureClient(contract, host);
         let man = "main";
-        
+        let manLabel = "main";
         let live = false;
+        let connecting = false;
         let frameReady = false;
         // The page runs on OpenClaw's sandbox origin (host:18790);
         // the frame loads from the gateway origin. Learn the frame's
@@ -31,6 +45,17 @@ export default defineControlUiPlugin({
         const toFrame = (message: Record<string, unknown>) => {
           if (frameOrigin) frame.contentWindow?.postMessage(message, frameOrigin);
         };
+
+        // Call record: one history segment per Anam session, kept
+        // as the SDK reported it, concatenated only at handover.
+        let segments: HistorySegment[] = [];
+        let callStartedAt = 0;
+        let connectStartedAt = 0;
+        let speechEndedAt = 0;
+        let lastTurnMs = 0;
+        let reminting = false;
+        let recordWritten = true;
+        const resend = new ResendOnce();
 
         const stage = document.createElement("section");
         stage.className = "anam-stage";
@@ -67,8 +92,11 @@ export default defineControlUiPlugin({
             chip.setAttribute("aria-pressed", String(candidate.id === man));
             chip.onclick = () => {
               man = candidate.id;
+              manLabel = candidate.label;
               name.textContent = candidate.label;
               for (const other of chips) other.setAttribute("aria-pressed", String(other === chip));
+              heldToken = null;
+              void premint();
             };
             men.append(chip);
             return chip;
@@ -79,9 +107,13 @@ export default defineControlUiPlugin({
         feature.invoke("personas", {}).then(({ personas }) => {
           if (personas.length) {
             menList = personas;
+            const changed = man !== personas[0].id;
             man = personas[0].id;
+            manLabel = personas[0].label;
             name.textContent = personas[0].label;
             renderChips();
+            if (changed) heldToken = null;
+            void premint();
           }
         }).catch(() => {});
         const controls = document.createElement("div");
@@ -121,22 +153,64 @@ export default defineControlUiPlugin({
           const text = typeInput.value.trim();
           if (!text || !live) return;
           typeInput.value = "";
-          caption.textContent = `You: ${text}`;
-          armIdle();
-          try {
-            const reply = await feature.invoke("reply", { text, persona: man, sessionKey });
-            caption.textContent = `${man}: ${reply.text}`;
-            toFrame({ type: "anam:talk", text: reply.text });
-          } catch (error) {
-            caption.textContent = String(error);
-          }
+          await answerTurn(text);
         };
         bottom.append(caption, men, controls, typer);
         stage.append(frame, topbar, bottom);
         container.append(stage);
 
+        // Pre-minted next token: minted on panel open and after
+        // each SESSION_READY, so neither call start nor the cap
+        // remint waits on supply. A held token for the wrong man
+        // is dropped, never used.
+        let heldToken: { man: string; token: string } | null = null;
+        let minting: { man: string; promise: Promise<string> } | null = null;
+        const mint = (): Promise<string> => {
+          if (minting?.man === man) return minting.promise;
+          const forMan = man;
+          const start = () =>
+            Promise.race([
+              feature.invoke("start_session", { persona: forMan }).then((r) => r.sessionToken),
+              new Promise<never>((_, reject) =>
+                setTimeout(() => reject(new Error("supply did not answer in 40s")), 40_000),
+              ),
+            ]);
+          // A mint for another man never answers this one.
+          const promise = (minting ? minting.promise.catch(() => "").then(start) : start()).finally(() => {
+            if (minting?.promise === promise) minting = null;
+          });
+          minting = { man: forMan, promise };
+          return promise;
+        };
+        const premint = async () => {
+          if (heldToken?.man === man) return;
+          const forMan = man;
+          try {
+            const token = await mint();
+            if (man === forMan) heldToken = { man: forMan, token };
+          } catch {
+            // Call start and remint fall back to minting then.
+          }
+        };
+        const takeToken = async (): Promise<string> => {
+          if (heldToken?.man === man) {
+            const { token } = heldToken;
+            heldToken = null;
+            return token;
+          }
+          heldToken = null;
+          return mint();
+        };
+        void premint();
+
+        const liveStatus = () => {
+          const turn = lastTurnMs ? ` · last reply ${(lastTurnMs / 1000).toFixed(1)}s` : "";
+          return `Live${turn} · idle ends call in ${formatClock(idle.remainingMs())} of silence`;
+        };
+        let statusTick: ReturnType<typeof setInterval> | undefined;
         const setLive = (value: boolean, label: string) => {
           live = value;
+          connecting = false;
           status.textContent = label;
           status.classList.toggle("live", value);
           call.classList.toggle("end", value);
@@ -146,99 +220,199 @@ export default defineControlUiPlugin({
           mute.disabled = !value;
           typeInput.disabled = !value;
           typeSend.disabled = !value;
-          if (value) armIdle(); else clearIdle();
+          if (statusTick) clearInterval(statusTick);
+          statusTick = undefined;
+          if (value) {
+            idle.arm();
+            statusTick = setInterval(() => { if (live && !reminting) status.textContent = liveStatus(); }, 1000);
+          } else {
+            idle.cancel();
+          }
         };
 
-        let idleTimer: ReturnType<typeof setTimeout> | undefined;
-        const clearIdle = () => { if (idleTimer) clearTimeout(idleTimer); idleTimer = undefined; };
-        const armIdle = () => {
-          clearIdle();
-          idleTimer = setTimeout(() => {
-            toFrame({ type: "anam:stop" });
-            setLive(false, "Call ended (idle)");
-            caption.textContent = "";
-          }, 180_000);
+        // Idle ends the call after 300s without SDK speech or
+        // talk-stream activity — nothing else re-arms it.
+        const idle = new IdleTimer(IDLE_MS, () => {
+          toFrame({ type: "anam:stop" });
+          endCall("idle");
+        });
+
+        const writeRecord = (kind: "start" | "end", reason?: string) => {
+          const payload =
+            kind === "start"
+              ? { kind, persona: man, sessionKey }
+              : {
+                  kind,
+                  persona: man,
+                  sessionKey,
+                  durationSec: callStartedAt ? (Date.now() - callStartedAt) / 1000 : 0,
+                  reason: reason ?? "unknown",
+                  transcript: formatTranscript(segments, manLabel).slice(0, 11_000),
+                  anamSessionIds: segments.map((s) => s.sessionId).filter(Boolean),
+                };
+          feature.invoke("handover", payload).catch((error) => {
+            caption.textContent = `Call record failed: ${String(error)}`;
+          });
+        };
+
+        // Every end writes the record, whatever the reason.
+        const endCall = (reason: string, label?: string) => {
+          if (recordWritten && !live && !connecting) return;
+          const wasInCall = live || connecting || !recordWritten;
+          reminting = false;
+          setLive(false, label ?? `Call ended (${reason})`);
+          if (wasInCall && !recordWritten) {
+            recordWritten = true;
+            writeRecord("end", reason);
+          }
+          resend.clear();
+        };
+
+        const speak = (text: string) => {
+          resend.noteTalk(text);
+          caption.textContent = `${manLabel}: ${text}`;
+          toFrame({ type: "anam:talk", text });
+        };
+
+        const answerTurn = async (text: string) => {
+          caption.textContent = `You: ${text}`;
+          try {
+            const reply = await feature.invoke("reply", { text, persona: man, sessionKey });
+            speak(reply.text);
+          } catch (error) {
+            caption.textContent = String(error);
+          }
+        };
+
+        const startWithToken = (token: string) => {
+          connectStartedAt = Date.now();
+          toFrame({ type: "anam:start", token });
         };
 
         const onMessage = async (event: MessageEvent) => {
           if (event.source !== frame.contentWindow) return;
-          const data = event.data as { type?: string; text?: string; message?: string };
+          const data = event.data as {
+            type?: string;
+            text?: string;
+            message?: string;
+            sessionId?: string;
+            reason?: string;
+            details?: string;
+            messages?: HistoryMessage[];
+          };
           if (data.type === "anam:frame-ready") {
             frameOrigin = event.origin;
             frameReady = true;
             return;
           }
           if (!frameOrigin || event.origin !== frameOrigin) return;
+          if (isSpeechActivity(data.type)) idle.reset();
+          if (data.type === "anam:speech-ended") speechEndedAt = Date.now();
           if (data.type === "anam:connected") {
-            setLive(true, "Live");
-            caption.textContent = `You're talking to ${man}. Just speak.`;
+            const wasRemint = reminting;
+            reminting = false;
+            segments.push({ sessionId: data.sessionId ?? "", messages: [] });
+            if (!live) {
+              setLive(true, "Live");
+              caption.textContent = `You're talking to ${manLabel}. Just speak.`;
+              writeRecord("start");
+            }
+            const connectMs = connectStartedAt ? Date.now() - connectStartedAt : 0;
+            status.textContent = `Live · face in ${(connectMs / 1000).toFixed(1)}s · idle ends call in ${formatClock(IDLE_MS)} of silence`;
+            void premint();
+            const again = resend.takeForNewSession();
+            if (wasRemint && again) speak(again);
+          } else if (data.type === "anam:history" && data.messages) {
+            const segment = segments[segments.length - 1];
+            if (segment) segment.messages = data.messages;
+            else segments.push({ sessionId: "", messages: data.messages });
           } else if (data.type === "anam:user" && data.text) {
-            armIdle();
-            caption.textContent = `You: ${data.text}`;
-            try {
-              const reply = await feature.invoke("reply", { text: data.text, persona: man, sessionKey });
-              caption.textContent = `${man}: ${reply.text}`;
-              toFrame({ type: "anam:talk", text: reply.text });
-            } catch (error) {
-              caption.textContent = String(error);
+            await answerTurn(data.text);
+          } else if (data.type === "anam:talk-sent") {
+            if (speechEndedAt) {
+              lastTurnMs = Date.now() - speechEndedAt;
+              speechEndedAt = 0;
             }
-          } else if (data.type === "anam:ended" && live) {
-            // Session cap or account switch: supply mints on the next
-            // account and the call continues. The conversation lives
-            // in the OpenClaw session, so nothing is lost.
-            status.textContent = "Reconnecting…";
-            try {
-              const { sessionToken } = await feature.invoke("start_session", { persona: man });
-              toFrame({ type: "anam:start", token: sessionToken });
-            } catch (error) {
-              setLive(false, "Call failed");
-              caption.textContent = String(error);
+            if (live && !reminting) status.textContent = liveStatus();
+          } else if (data.type === "anam:interrupted") {
+            caption.textContent = `${caption.textContent} [interrupted]`;
+          } else if (data.type === "anam:delivery-failed") {
+            if (resend.deliveryFailed(reminting)) {
+              caption.textContent = "Reply will be re-sent on the new session…";
+            } else if (live) {
+              caption.textContent = "Reply was not delivered to the face.";
             }
+          } else if (data.type === "anam:ended") {
+            // Only a server close (cap / account switch) remints,
+            // with the pre-minted token; the frame tears the old
+            // client down. Every other close ends the call.
+            if ((live || connecting) && shouldRemint(data.reason)) {
+              reminting = true;
+              status.textContent = "Reconnecting…";
+              try {
+                startWithToken(await takeToken());
+              } catch (error) {
+                endCall(`remint failed: ${String(error)}`, "Call failed");
+              }
+            } else if (live || connecting) {
+              endCall(data.details ? `${data.reason}: ${data.details}` : (data.reason ?? "closed"));
+            }
+          } else if (data.type === "anam:stopped") {
+            // Owner stop already ended the call locally; an idle
+            // stop likewise. Nothing to do twice.
+            if (live || connecting) endCall("owner");
           } else if (data.type === "anam:error") {
-            setLive(false, "Call failed");
+            endCall(`error: ${data.message ?? "unknown"}`, "Call failed");
             caption.textContent = data.message ?? "Call failed.";
           }
         };
         window.addEventListener("message", onMessage);
 
         call.onclick = async () => {
-          if (live) {
+          if (live || connecting) {
             toFrame({ type: "anam:stop" });
-            setLive(false, "Not in a call");
+            endCall("owner", "Not in a call");
             caption.textContent = "";
             return;
           }
           call.disabled = true;
+          connecting = true;
           status.textContent = "Connecting…";
           caption.textContent = "";
+          segments = [];
+          recordWritten = false;
+          resend.clear();
+          lastTurnMs = 0;
+          callStartedAt = Date.now();
           try {
             if (!frameReady) throw new Error("call frame not ready yet");
-            status.textContent = "Asking supply for a session…";
-            const { sessionToken } = await Promise.race([
-              feature.invoke("start_session", { persona: man }),
-              new Promise<never>((_, reject) =>
-                setTimeout(() => reject(new Error("supply did not answer in 40s")), 40_000),
-              ),
-            ]);
-            status.textContent = "Session token received, starting face…";
-            toFrame({ type: "anam:start", token: sessionToken });
+            if (!heldToken) status.textContent = "Asking supply for a session…";
+            const token = await takeToken();
+            status.textContent = "Starting face…";
+            startWithToken(token);
             setTimeout(() => {
-              if (!live && status.textContent?.includes("starting face")) {
-                setLive(false, "Call failed");
+              if (connecting && !live) {
+                toFrame({ type: "anam:stop" });
+                endCall("face did not connect in 30s", "Call failed");
                 caption.textContent = "Face did not connect in 30s (mic permission or Anam session).";
               }
             }, 30_000);
           } catch (error) {
-            setLive(false, "Call failed");
+            endCall(`start failed: ${String(error)}`, "Call failed");
             caption.textContent = String(error);
           }
         };
 
         return {
           dispose: () => {
-            clearIdle();
             window.removeEventListener("message", onMessage);
-            toFrame({ type: "anam:stop" });
+            if (live || connecting) {
+              toFrame({ type: "anam:stop" });
+              endCall("panel closed");
+            } else {
+              idle.cancel();
+              if (statusTick) clearInterval(statusTick);
+            }
             stage.remove();
           },
         };

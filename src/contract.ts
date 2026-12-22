@@ -31,6 +31,23 @@ export const contract = defineFeatureContract({
       ),
       output: Type.Object({ text: Type.String() }),
     },
+    handover: {
+      kind: "action",
+      description: "Write the video-call record into the session: a start marker when the call connects, and duration, end reason and transcript when it ends, for any reason.",
+      input: Type.Object(
+        {
+          kind: Type.Union([Type.Literal("start"), Type.Literal("end")]),
+          persona: Type.Optional(Type.String({ maxLength: 128 })),
+          sessionKey: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+          durationSec: Type.Optional(Type.Number({ minimum: 0 })),
+          reason: Type.Optional(Type.String({ maxLength: 300 })),
+          transcript: Type.Optional(Type.String({ maxLength: 12000 })),
+          anamSessionIds: Type.Optional(Type.Array(Type.String({ maxLength: 128 }), { maxItems: 32 })),
+        },
+        { additionalProperties: false },
+      ),
+      output: Type.Object({ recorded: Type.Boolean() }),
+    },
     personas: {
       kind: "query",
       description: "Configured personas: display label and supply persona id.",

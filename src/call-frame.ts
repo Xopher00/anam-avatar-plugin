@@ -4,7 +4,12 @@
 // blocks the Anam SDK's fetch to api.anam.ai; this document carries its
 // own CSP allowing Anam. Token and replies arrive by postMessage from
 // the authenticated parent page; nothing secret is served here.
+//
+// This file is only the document shell. Client lifecycle, talk
+// streams and SDK event forwarding live in call-logic.ts, where
+// node:test drives them with a fake client.
 import { createClient, AnamEvent } from "@anam-ai/js-sdk";
+import { createFrameController, type AnamClientLike } from "./call-logic.js";
 
 const video = document.createElement("video");
 video.id = "anam-avatar-video";
@@ -18,10 +23,6 @@ status.setAttribute("aria-live", "polite");
 status.style.cssText = "position:absolute;inset:0;display:grid;place-items:center;color:#f5f5f7;font:16px system-ui;text-align:center;padding:24px";
 document.body.append(video, status);
 
-let client: ReturnType<typeof createClient> | null = null;
-let stopping = false;
-const seen = new Set<string>();
-
 // The parent page runs on OpenClaw's sandbox origin, not ours.
 // Learn it from the first anam:start; frame-ready carries nothing
 // secret, so it alone goes to "*".
@@ -30,38 +31,21 @@ function post(message: Record<string, unknown>) {
   if (parentOrigin) window.parent.postMessage(message, parentOrigin);
 }
 
+const frame = createFrameController({
+  createClient: (token) => createClient(token) as unknown as AnamClientLike,
+  events: AnamEvent,
+  post,
+  videoId: video.id,
+  onStatus: (text) => { status.textContent = text; },
+});
+
 window.addEventListener("message", async (event) => {
   if (event.source !== window.parent) return;
   if (parentOrigin && event.origin !== parentOrigin) return;
   const data = event.data as { type?: string; token?: string; text?: string };
+  if (data.type === "anam:start") parentOrigin = event.origin;
   try {
-    if (data.type === "anam:start" && data.token) {
-      parentOrigin = event.origin;
-      status.textContent = "Connecting…";
-      client = createClient(data.token);
-      client.addListener(AnamEvent.MESSAGE_HISTORY_UPDATED, (messages: any[]) => {
-        const last = messages[messages.length - 1];
-        if (!last || last.role !== "user" || seen.has(last.id)) return;
-        seen.add(last.id);
-        post({ type: "anam:user", id: last.id, text: last.content });
-      });
-      client.addListener(AnamEvent.SESSION_READY, () => {
-        status.textContent = "";
-        post({ type: "anam:connected" });
-      });
-      client.addListener(AnamEvent.CONNECTION_CLOSED, () => { if (!stopping) post({ type: "anam:ended" }); });
-      await client.streamToVideoElement(video.id);
-    } else if (data.type === "anam:talk" && data.text) {
-      await client?.talk(data.text);
-    } else if (data.type === "anam:mute") {
-      client?.muteInputAudio();
-    } else if (data.type === "anam:unmute") {
-      client?.unmuteInputAudio();
-    } else if (data.type === "anam:stop") {
-      stopping = true;
-      await client?.stopStreaming().catch(() => {});
-      client = null;
-    }
+    await frame.handle(data);
   } catch (error) {
     const message =
       String(error) +

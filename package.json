@@ -1,12 +1,13 @@
 {
   "name": "openclaw-plugin-anam-avatar",
-  "version": "0.2.7",
+  "version": "0.3.0",
   "type": "module",
   "private": true,
   "scripts": {
     "build": "tsc -p tsconfig.json && esbuild src/call-frame.ts --bundle --format=iife --outfile=dist/call-frame.js && openclaw plugins build && node scripts/check-build.mjs",
     "validate": "openclaw plugins validate --json",
-    "pack": "openclaw plugins pack --json"
+    "pack": "openclaw plugins pack --json",
+    "test": "tsc -p tsconfig.json && node --test test/*.test.mjs"
   },
   "files": [
     "dist",
