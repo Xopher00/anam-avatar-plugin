@@ -4,7 +4,8 @@ import {
   IDLE_MS,
   IdleTimer,
   ResendOnce,
-  SentenceStreamer,
+  TurnGate,
+  speechText,
   createFrameController,
   formatHandover,
   formatTranscript,
@@ -45,6 +46,7 @@ function fakeClient(name, log) {
         async endMessage() { log.push(`${name}:endMessage`); },
       };
     },
+    interruptPersona() { log.push(`${name}:interruptPersona`); },
     muteInputAudio() { log.push(`${name}:mute`); },
     unmuteInputAudio() { log.push(`${name}:unmute`); },
     emit(event, ...args) { listeners.get(event)?.(...args); },
@@ -259,16 +261,25 @@ test("session-changed errors recognised for the one retry", () => {
   assert.equal(isSessionChangedError("no session found for agent:main:main"), false);
 });
 
-test("sentence streamer speaks complete sentences from deltas", () => {
-  const st = new SentenceStreamer();
-  assert.deepEqual(st.push("Hello there. How are"), ["Hello there."]);
-  assert.deepEqual(st.push(" you? Fine"), ["How are you?"]);
-  assert.equal(st.flush(), "Fine");
-  assert.equal(st.spoken, "Hello there. How are you? Fine");
+test("speech-started interrupts persona via SDK; queued STT merges, interrupt drops it", async () => {
+  const { log, clients, frame } = rig();
+  await frame.handle({ type: "anam:start", token: "t1" });
+  clients[0].emit(EVENTS.USER_SPEECH_STARTED, "c1");
+  assert.ok(log.includes("client1:interruptPersona"));
+  const gate = new TurnGate();
+  assert.equal(gate.submit("t1", "first"), "start");
+  assert.equal(gate.submit("t2", "second"), "queued");
+  assert.equal(gate.submit("t3", "third"), "queued");
+  assert.equal(gate.finish("t1"), "second\nthird", "one merged next turn");
+  assert.equal(gate.submit("t4", "merged"), "start");
+  gate.submit("t5", "stale fragment");
+  assert.equal(gate.interrupt(), "t4");
+  assert.equal(gate.isCancelled("t4"), true);
+  assert.equal(gate.finish("t4"), null, "queued STT dropped on interrupt");
 });
-test("sentence streamer replace clears unspoken buffer", () => {
-  const st = new SentenceStreamer();
-  st.push("partial words");
-  st.replace();
-  assert.deepEqual(st.push("New sentence. "), ["New sentence."]);
+
+test("voice ids and directives never reach speech", () => {
+  assert.equal(speechText("[[tts:voice=en-US-MichelleNeural]] Hello there."), " Hello there.");
+  assert.equal(speechText("en-US-MichelleNeural"), "");
+  assert.equal(speechText(" Hello"), " Hello");
 });

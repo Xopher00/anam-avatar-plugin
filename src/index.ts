@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
 import { contract } from "./contract.js";
-import { SentenceStreamer, formatDuration, isSessionChangedError } from "./call-logic.js";
+import { formatDuration, isSessionChangedError, speechText } from "./call-logic.js";
 
 // Plugin settings live in openclaw.json under
 // plugins.entries.anam-avatar.config: supplyUrl and personas. A
@@ -81,11 +81,16 @@ export default defineFeaturePlugin({
     // turn, never cached: /new or a reset changes it. If the
     // session changed between lookup and run (writer admission),
     // re-lookup and retry exactly once, logging both id prefixes.
+    // In-flight voice turns by turnId, so an interruption can
+    // abort the run instead of letting it finish behind the
+    // owner's next utterance.
+    const activeRuns = new Map<string, { controller: AbortController; sessionId?: string }>();
     const runTurn = async (
       persona: string | undefined,
       sessionKey: string | undefined,
       prompt: string,
       onChunk?: (text: string) => void,
+      turnId?: string,
     ) => {
       const agentId = personaOf(persona).agentId;
       const key = sessionKey ?? `agent:${agentId}:main`;
@@ -95,21 +100,34 @@ export default defineFeaturePlugin({
       const attempt = async () => {
         const entry = await api.runtime.agent.session.getSessionEntryAsync({ agentId, sessionKey: key });
         if (!entry?.sessionId) throw new Error(`anam-avatar: no session found for ${key}`);
+        if (turnId) {
+          const run = activeRuns.get(turnId) ?? { controller: new AbortController() };
+          run.sessionId = entry.sessionId as string;
+          activeRuns.set(turnId, run);
+        }
         const runId = randomUUID();
-        // Speech streams per sentence from assistant deltas as the
-        // model produces them; waiting for the final payload is
-        // what made replies batch-mode. Commentary callbacks alone
-        // only fire before tool calls, so they are not used.
-        const streamer = onChunk ? new SentenceStreamer() : null;
-        const stopEvents = streamer
+        // Assistant deltas go straight to Anam's talk stream;
+        // the SDK synthesizes. No local sentence chunking.
+        // Assistant events carry either a delta or cumulative
+        // text; reading only delta made replies batch-mode when
+        // the producer sent cumulative text.
+        let cumulative = "";
+        const stopEvents = onChunk
           ? api.runtime.events.onAgentEvent((event) => {
               const e = event as {
                 runId?: string; stream?: string;
-                data?: { delta?: string; replace?: boolean };
+                data?: { delta?: string; text?: string; replace?: boolean };
               };
               if (e.runId !== runId || e.stream !== "assistant") return;
-              if (e.data?.replace) { streamer.replace(); return; }
-              for (const sentence of streamer.push(e.data?.delta ?? "")) onChunk!(sentence);
+              if (turnId && activeRuns.get(turnId)?.controller.signal.aborted) return;
+              let delta = e.data?.delta ?? "";
+              if (!delta && typeof e.data?.text === "string") {
+                if (e.data.replace || !e.data.text.startsWith(cumulative)) cumulative = "";
+                delta = e.data.text.slice(cumulative.length);
+                cumulative = e.data.text;
+              } else if (e.data?.replace) cumulative = "";
+              const clean = speechText(delta);
+              if (clean) onChunk!(clean);
             })
           : undefined;
         try {
@@ -120,6 +138,7 @@ export default defineFeaturePlugin({
           runId,
           workspaceDir: api.runtime.agent.resolveAgentWorkspaceDir(api.config, agentId),
           timeoutMs: api.runtime.agent.resolveAgentTimeoutMs({ cfg: api.config }),
+          abortSignal: turnId ? activeRuns.get(turnId)?.controller.signal : undefined,
           prompt,
           config: api.config,
         } as Parameters<typeof api.runtime.agent.runEmbeddedAgent>[0]);
@@ -144,16 +163,43 @@ export default defineFeaturePlugin({
     };
     return {
       async reply({ text, persona, sessionKey, turnId }: { text: string; persona?: string; sessionKey?: string; turnId?: string }) {
-        const result = await runTurn(
-          persona,
-          sessionKey,
-          text,
-          turnId ? (chunk) => events.emit("reply_chunk", { turnId, text: chunk }) : undefined,
-        );
-        const payloads = (result as { payloads?: Array<{ text?: string }> }).payloads ?? [];
-        const replyText = payloads.map((x) => x.text ?? "").join("\n").trim();
-        if (!replyText) throw new Error("anam-avatar: agent returned no text");
-        return { text: replyText };
+        if (turnId) activeRuns.set(turnId, { controller: new AbortController() });
+        try {
+          const result = await runTurn(
+            persona,
+            sessionKey,
+            text,
+            turnId ? (chunk) => events.emit("reply_chunk", { turnId, text: chunk }) : undefined,
+            turnId,
+          );
+          if (turnId && activeRuns.get(turnId)?.controller.signal.aborted) return { text: "" };
+          const payloads = (result as { payloads?: Array<{ text?: string }> }).payloads ?? [];
+          const replyText = speechText(payloads.map((x) => x.text ?? "").join("\n"));
+          if (!replyText) throw new Error("anam-avatar: agent returned no text");
+          return { text: replyText };
+        } catch (error) {
+          // An interrupted turn is not a failure to report.
+          if (turnId && activeRuns.get(turnId)?.controller.signal.aborted) return { text: "" };
+          throw error;
+        } finally {
+          if (turnId) activeRuns.delete(turnId);
+        }
+      },
+      async interrupt({ turnId }: { persona?: string; sessionKey?: string; turnId?: string }) {
+        const run = turnId ? activeRuns.get(turnId) : undefined;
+        if (!run) return { aborted: false };
+        run.controller.abort();
+        // abortSignal alone may not stop an embedded run already
+        // admitted; the harness abort is the real mechanism.
+        if (run.sessionId) {
+          try {
+            const sdk = await import("openclaw/plugin-sdk/agent-harness" as never) as {
+              abortAgentHarnessRun?: (sessionId: string) => boolean;
+            };
+            sdk.abortAgentHarnessRun?.(run.sessionId);
+          } catch { /* controller abort still stands */ }
+        }
+        return { aborted: true };
       },
       // Call record via transcript append: a runEmbeddedAgent
       // record turn interrupts the chat stream the call shares.

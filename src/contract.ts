@@ -32,6 +32,19 @@ export const contract = defineFeatureContract({
       ),
       output: Type.Object({ text: Type.String() }),
     },
+    interrupt: {
+      kind: "action",
+      description: "Cancel the in-flight voice reply turn (owner spoke over the agent).",
+      input: Type.Object(
+        {
+          persona: Type.Optional(Type.String({ maxLength: 128 })),
+          sessionKey: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+          turnId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+        },
+        { additionalProperties: false },
+      ),
+      output: Type.Object({ aborted: Type.Boolean() }),
+    },
     handover: {
       kind: "action",
       description: "Write the video-call record into the session: a start marker when the call connects, and duration, end reason and transcript when it ends, for any reason.",

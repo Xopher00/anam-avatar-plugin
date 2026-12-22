@@ -5,6 +5,7 @@ import {
   IDLE_MS,
   IdleTimer,
   ResendOnce,
+  TurnGate,
   formatClock,
   formatTranscript,
   isSpeechActivity,
@@ -63,6 +64,7 @@ export default defineControlUiPlugin({
         let reminting = false;
         let recordWritten = true;
         const resend = new ResendOnce();
+        const gate = new TurnGate();
 
         const stage = document.createElement("section");
         stage.className = "anam-stage";
@@ -284,32 +286,57 @@ export default defineControlUiPlugin({
           else toFrame({ type: "anam:talk", text });
         };
 
+        // Owner spoke over the agent: cut persona speech in the
+        // frame, abort the in-flight reply turn, drop queued STT.
+        // The utterance that caused this becomes the next turn
+        // when its transcript lands.
+        const interruptActive = () => {
+          const cancelled = gate.interrupt();
+          toFrame({ type: "anam:interrupt" });
+          if (cancelled) {
+            void feature.invoke("interrupt", { persona: man, sessionKey, turnId: cancelled }).catch(() => {});
+          }
+        };
+
         const answerTurn = async (text: string) => {
           caption.textContent = `You: ${text}`;
           localLines.push(`You: ${text}`);
-          const turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-          streamedByTurn.set(turnId, "");
-          try {
-            const reply = await feature.invoke("reply", { text, persona: man, sessionKey, turnId });
-            const streamed = streamedByTurn.get(turnId) ?? "";
-            // Commentary chunks already spoken; speak only what the
-            // final text adds beyond them, never the whole reply twice.
-            const norm = (t: string) => t.replace(/\s+/g, " ").trim();
-            const rest = streamed && norm(reply.text).startsWith(norm(streamed))
-              ? norm(reply.text).slice(norm(streamed).length).trim()
-              : streamed && norm(streamed).includes(norm(reply.text))
-                ? ""
-                : reply.text;
-            if (rest) speak(rest, turnId);
-            else toFrame({ type: "anam:talk-end", turnId });
-          } catch (error) {
-            caption.textContent = String(error);
-          } finally {
-            streamedByTurn.delete(turnId);
+          let next: string | null = text;
+          while (next) {
+            const turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+            if (gate.submit(turnId, next) === "queued") return;
+            streamedByTurn.set(turnId, "");
+            try {
+              const reply = await feature.invoke("reply", { text: next, persona: man, sessionKey, turnId });
+              if (!gate.isCancelled(turnId) && reply.text) {
+                const streamed = streamedByTurn.get(turnId) ?? "";
+                // Sentences already spoken; speak only what the
+                // final text adds beyond them, never twice.
+                const norm = (t: string) => t.replace(/\s+/g, " ").trim();
+                const rest = streamed && norm(reply.text).startsWith(norm(streamed))
+                  ? norm(reply.text).slice(norm(streamed).length).trim()
+                  : streamed && norm(streamed).includes(norm(reply.text))
+                    ? ""
+                    : reply.text;
+                if (rest) speak(rest, turnId);
+                else toFrame({ type: "anam:talk-end", turnId });
+              }
+            } catch (error) {
+              if (!gate.isCancelled(turnId)) caption.textContent = String(error);
+            } finally {
+              streamedByTurn.delete(turnId);
+            }
+            // STT that queued during the turn runs as ONE merged
+            // next turn; interruption already dropped it if stale.
+            next = gate.finish(turnId);
+            if (next) {
+              caption.textContent = `You: ${next}`;
+              localLines.push(`You: ${next}`);
+            }
           }
         };
         feature.on("reply_chunk", ({ turnId, text }) => {
-          if (!streamedByTurn.has(turnId) || !text?.trim()) return;
+          if (!streamedByTurn.has(turnId) || !text?.trim() || gate.isCancelled(turnId)) return;
           streamedByTurn.set(turnId, `${streamedByTurn.get(turnId)} ${text}`.trim());
           localLines.push(`${manLabel}: ${text}`);
           caption.textContent = `${manLabel}: ${text}`;
@@ -339,6 +366,7 @@ export default defineControlUiPlugin({
           }
           if (!frameOrigin || event.origin !== frameOrigin) return;
           if (isSpeechActivity(data.type)) idle.reset();
+          if (data.type === "anam:speech-started" && live) interruptActive();
           if (data.type === "anam:speech-ended") speechEndedAt = Date.now();
           if (data.type === "anam:connected") {
             sessionConnectedAt = Date.now();
@@ -368,6 +396,7 @@ export default defineControlUiPlugin({
             }
             if (live && !reminting) status.textContent = liveStatus();
           } else if (data.type === "anam:interrupted") {
+            interruptActive();
             caption.textContent = `${caption.textContent} [interrupted]`;
           } else if (data.type === "anam:delivery-failed") {
             if (resend.deliveryFailed(reminting)) {
