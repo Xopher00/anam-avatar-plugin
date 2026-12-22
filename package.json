@@ -1,0 +1,40 @@
+{
+  "name": "openclaw-plugin-anam-avatar",
+  "version": "0.2.7",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json && esbuild src/call-frame.ts --bundle --format=iife --outfile=dist/call-frame.js && openclaw plugins build && node scripts/check-build.mjs",
+    "validate": "openclaw plugins validate --json",
+    "pack": "openclaw plugins pack --json"
+  },
+  "files": [
+    "dist",
+    "openclaw.plugin.json",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "openclaw": ">=2026.12.15"
+  },
+  "dependencies": {
+    "@anam-ai/js-sdk": "^4.30.1",
+    "typebox": "^1.3.17"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "openclaw": "latest",
+    "typescript": "7.0.2"
+  },
+  "openclaw": {
+    "extensions": [
+      "./dist/index.js"
+    ],
+    "controlUi": "./src/control-ui.ts",
+    "compat": {
+      "pluginApi": ">=2026.12.15"
+    },
+    "build": {
+      "openclawVersion": "2026.12.15"
+    }
+  }
+}

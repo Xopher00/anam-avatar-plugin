@@ -1,0 +1,46 @@
+import { Type } from "typebox";
+import { defineFeatureContract } from "openclaw/plugin-sdk/feature-contract";
+
+// Client-side custom LLM: Anam is face, ears and voice; completed
+// user turns run in the chat the call was opened from (else the
+// agent's main session), so text, TTS and face are one conversation.
+// Supply mints tokens from the pooled accounts, so account switching
+// mid-call needs no per-account registration.
+export const contract = defineFeatureContract({
+  pluginId: "anam-avatar",
+  operations: {
+    start_session: {
+      kind: "action",
+      description: "Mint an Anam session token from the supply side.",
+      input: Type.Object(
+        { persona: Type.Optional(Type.String({ maxLength: 128 })) },
+        { additionalProperties: false },
+      ),
+      output: Type.Object({ sessionToken: Type.String() }),
+    },
+    reply: {
+      kind: "action",
+      description: "Run one user turn in the given session (default: the agent's main session); return reply text for Anam to speak.",
+      input: Type.Object(
+        {
+          text: Type.String({ minLength: 1, maxLength: 8000 }),
+          persona: Type.Optional(Type.String({ maxLength: 128 })),
+          sessionKey: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+        },
+        { additionalProperties: false },
+      ),
+      output: Type.Object({ text: Type.String() }),
+    },
+    personas: {
+      kind: "query",
+      description: "Configured personas: display label and supply persona id.",
+      input: Type.Object({}, { additionalProperties: false }),
+      output: Type.Object({
+        personas: Type.Array(
+          Type.Object({ id: Type.String(), label: Type.String() }),
+        ),
+      }),
+    },
+  },
+  events: {},
+});

@@ -1,0 +1,38 @@
+name: package
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+          cache: npm
+      - name: Build and pack
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build
+          npm pack
+          mv ./*.tgz package.tgz
+          sha256sum package.tgz | cut -d' ' -f1 > package.tgz.sha256
+      - name: Publish release for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="build-${GITHUB_SHA}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "release $tag already exists; leaving it untouched"
+            exit 0
+          fi
+          gh release create "$tag" package.tgz package.tgz.sha256 \
+            --prerelease \
+            --title "$tag" \
+            --notes "Prebuilt plugin package for ${GITHUB_SHA}."
