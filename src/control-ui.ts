@@ -212,7 +212,8 @@ export default defineControlUiPlugin({
 
         const liveStatus = () => {
           const turn = lastTurnMs ? ` · last reply ${(lastTurnMs / 1000).toFixed(1)}s` : "";
-          return `Live${turn} · idle ends call in ${formatClock(idle.remainingMs())} of silence`;
+          const elapsed = callStartedAt ? formatClock(Date.now() - callStartedAt) : "0:00";
+          return `Live ${elapsed}${turn} · idle ends in ${formatClock(idle.remainingMs())} of silence`;
         };
         let statusTick: ReturnType<typeof setInterval> | undefined;
         const setLive = (value: boolean, label: string) => {
@@ -293,9 +294,10 @@ export default defineControlUiPlugin({
             const streamed = streamedByTurn.get(turnId) ?? "";
             // Commentary chunks already spoken; speak only what the
             // final text adds beyond them, never the whole reply twice.
-            const rest = streamed && reply.text.startsWith(streamed)
-              ? reply.text.slice(streamed.length).trim()
-              : streamed && streamed.includes(reply.text)
+            const norm = (t: string) => t.replace(/\s+/g, " ").trim();
+            const rest = streamed && norm(reply.text).startsWith(norm(streamed))
+              ? norm(reply.text).slice(norm(streamed).length).trim()
+              : streamed && norm(streamed).includes(norm(reply.text))
                 ? ""
                 : reply.text;
             if (rest) speak(rest, turnId);
@@ -308,7 +310,7 @@ export default defineControlUiPlugin({
         };
         feature.on("reply_chunk", ({ turnId, text }) => {
           if (!streamedByTurn.has(turnId) || !text?.trim()) return;
-          streamedByTurn.set(turnId, `${streamedByTurn.get(turnId)}${text}`);
+          streamedByTurn.set(turnId, `${streamedByTurn.get(turnId)} ${text}`.trim());
           localLines.push(`${manLabel}: ${text}`);
           caption.textContent = `${manLabel}: ${text}`;
           toFrame({ type: "anam:talk-chunk", turnId, text, end: false });
@@ -349,7 +351,7 @@ export default defineControlUiPlugin({
               writeRecord("start");
             }
             const connectMs = connectStartedAt ? Date.now() - connectStartedAt : 0;
-            status.textContent = `Live · face in ${(connectMs / 1000).toFixed(1)}s · idle ends call in ${formatClock(IDLE_MS)} of silence`;
+            status.textContent = `Live ${formatClock(Date.now() - callStartedAt)} · face in ${(connectMs / 1000).toFixed(1)}s`;
             void premint();
             const again = resend.takeForNewSession();
             if (wasRemint && again) speak(again);

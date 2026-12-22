@@ -39,6 +39,32 @@ export function sentenceChunks(text: string): string[] {
   return parts.map((x) => x.trim()).filter(Boolean);
 }
 
+// Sentence streamer for assistant deltas: speech starts at the
+// first complete sentence, not at turn end. Deltas append; a
+// replace event (segment restart) clears the unspoken buffer.
+export class SentenceStreamer {
+  private buffer = "";
+  spoken = "";
+  push(delta: string): string[] {
+    this.buffer += delta;
+    const out: string[] = [];
+    let m: RegExpMatchArray | null;
+    while ((m = this.buffer.match(/^\s*([^.!?…]+[.!?…]+["')\]]*)\s+/))) {
+      const sentence = m[1].trim();
+      this.buffer = this.buffer.slice(m[0].length);
+      if (sentence) { out.push(sentence); this.spoken += (this.spoken ? " " : "") + sentence; }
+    }
+    return out;
+  }
+  replace() { this.buffer = ""; }
+  flush(): string {
+    const rest = this.buffer.trim();
+    this.buffer = "";
+    if (rest) this.spoken += (this.spoken ? " " : "") + rest;
+    return rest;
+  }
+}
+
 // Idle resets only on SDK speech events and talk-stream activity.
 // There is no persona-speech event in SDK 4.30.1, so talk sending
 // and talk interruption are the persona-side signals.

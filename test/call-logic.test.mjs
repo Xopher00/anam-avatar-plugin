@@ -4,6 +4,7 @@ import {
   IDLE_MS,
   IdleTimer,
   ResendOnce,
+  SentenceStreamer,
   createFrameController,
   formatHandover,
   formatTranscript,
@@ -256,4 +257,18 @@ test("session-changed errors recognised for the one retry", () => {
   assert.equal(isSessionChangedError(new Error("writer admission rejected: stale session")), true);
   assert.equal(isSessionChangedError(new Error("model timeout")), false);
   assert.equal(isSessionChangedError("no session found for agent:main:main"), false);
+});
+
+test("sentence streamer speaks complete sentences from deltas", () => {
+  const st = new SentenceStreamer();
+  assert.deepEqual(st.push("Hello there. How are"), ["Hello there."]);
+  assert.deepEqual(st.push(" you? Fine"), ["How are you?"]);
+  assert.equal(st.flush(), "Fine");
+  assert.equal(st.spoken, "Hello there. How are you? Fine");
+});
+test("sentence streamer replace clears unspoken buffer", () => {
+  const st = new SentenceStreamer();
+  st.push("partial words");
+  st.replace();
+  assert.deepEqual(st.push("New sentence. "), ["New sentence."]);
 });
