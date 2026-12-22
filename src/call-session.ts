@@ -26,7 +26,6 @@ export interface CallRecord {
   kind: "start" | "end";
   durationSec?: number;
   reason?: string;
-  transcript?: string;
   anamSessionIds?: string[];
 }
 
@@ -34,7 +33,8 @@ export interface CallDeps {
   clock: Clock;
   toFrame(message: Record<string, unknown>): void;
   mint(personaId: string): Promise<SessionToken>;
-  reply(input: { text: string; turnId: string }): Promise<{ text: string; pieces: number }>;
+  reply(input: { text: string; turnId: string }): Promise<{ text: string; pieces: number; part: number }>;
+  steer(input: { text: string; turnId: string }): Promise<{ accepted: boolean; part: number }>;
   interrupt(turnId: string): Promise<unknown>;
   record(record: CallRecord): void;
   onState(state: CallState): void;
@@ -52,21 +52,28 @@ export interface FrameMessage {
   message?: string;
   text?: string;
   turnId?: string;
-  count?: number;
   lastRole?: string;
 }
 
-interface Line { who: string; text: string }
 interface Turn {
   id: string;
-  prompt: string;
-  line: Line | null;
+  caption: string;
   pieces: number;
   cancelled: boolean;
+  /** Text of an earlier part answers words that are no longer the latest. */
+  firstPart: number;
+  steering: number;
+  steered: Array<{ text: string; part: number }>;
   onPiece?: () => void;
 }
 /** Text to speak, or the end of a reply when there is no text. */
-interface Piece { turn: Turn; text?: string }
+interface Piece { turn: Turn; text?: string; part?: number }
+
+const STOP_VERB = /\b(stop|cancel|abort|never ?mind)\b/i;
+const STOP_PHRASE = /^(?:(?:stop|cancel|abort|never ?mind|please|it|that|this|now|everything)[\s.,!]*)+$/i;
+export function isStopCommand(text: string): boolean {
+  return STOP_VERB.test(text) && STOP_PHRASE.test(text);
+}
 
 export class CallSession {
   private state: CallState = "off";
@@ -99,9 +106,7 @@ export class CallSession {
   private speechEndedAt = 0;
   private lastReplyMs = 0;
 
-  private lines: Line[] = [];
   private anamSessionIds: string[] = [];
-  private historyCount = 0;
 
   constructor(private deps: CallDeps) {
     this.timers = new Timers(deps.clock);
@@ -130,11 +135,9 @@ export class CallSession {
     if (this.active) return;
     this.turn = null;
     this.waiting = [];
-    this.lines = [];
     this.anamSessionIds = [];
     this.failures = 0;
     this.lastReplyMs = 0;
-    this.historyCount = 0;
     this.startedAt = this.deps.clock.now();
     this.setState("connecting");
     this.deps.onStatus("Connecting…");
@@ -155,23 +158,22 @@ export class CallSession {
     this.timers.disarmAll();
     this.idle.cancel();
     this.deps.toFrame({ type: "anam:stop" });
-    this.deps.log(`call ended: ${reason}; Anam's last session had ${this.historyCount} messages, the call record has ${this.lines.length} lines`);
+    this.deps.log(`call ended: ${reason}`);
     this.setState("off");
     this.deps.onStatus(`Call ended (${reason})`);
     this.deps.record({
       kind: "end",
       durationSec: (this.deps.clock.now() - this.startedAt) / 1000,
       reason: reason.slice(0, 300),
-      transcript: this.lines.map((line) => `${line.who}: ${line.text.trim()}`).join("\n").slice(0, 11_000),
       anamSessionIds: this.anamSessionIds.slice(-32),
     });
   }
 
-  replyPiece(turnId: string, text: string) {
+  replyPiece({ turnId, text, part }: { turnId: string; text: string; part: number }) {
     const turn = this.turn;
     if (turn?.id !== turnId) return;
     turn.pieces++;
-    if (!turn.cancelled) this.outbox.push({ turn, text });
+    if (!turn.cancelled && part >= turn.firstPart) this.outbox.push({ turn, text, part });
     turn.onPiece?.();
     this.flush();
   }
@@ -214,7 +216,6 @@ export class CallSession {
     this.timers.disarm("connect");
     this.ready = true;
     this.readyAt = this.deps.clock.now();
-    this.historyCount = 0;
     if (sessionId) this.anamSessionIds.push(sessionId);
     if (this.state === "connecting") {
       this.setState("live");
@@ -284,7 +285,6 @@ export class CallSession {
   }
 
   private words(text: string) {
-    this.lines.push({ who: "You", text });
     this.deps.onCaption(`You: ${text}`);
     this.awaitingWords = false;
     this.timers.disarm("words");
@@ -293,24 +293,62 @@ export class CallSession {
       this.timers.disarm("hold");
     }
     this.stopVoice();
+    if (isStopCommand(text)) return this.stopWork();
+    if (!this.turn) {
+      this.outbox = [];
+      return void this.run(text);
+    }
+    if (this.turn.cancelled) this.waiting.push(text);
+    else void this.steer(this.turn, text);
+  }
+
+  private stopWork() {
     this.outbox = [];
-    if (!this.turn) return void this.run(text);
-    this.waiting.push(text);
-    if (this.turn.cancelled) return;
+    this.waiting = [];
+    if (!this.turn || this.turn.cancelled) return;
     this.turn.cancelled = true;
     this.deps.interrupt(this.turn.id).catch((error) => this.deps.log(`interrupt failed: ${String(error)}`));
+  }
+
+  private async steer(turn: Turn, text: string) {
+    turn.steering++;
+    turn.caption = "";
+    const { accepted, part } = await this.deps.steer({ turnId: turn.id, text }).catch((error) => {
+      this.deps.log(`new words not taken by the running turn: ${String(error)}`);
+      return { accepted: false, part: 0 };
+    });
+    turn.steering--;
+    if (turn.cancelled || this.state === "off") return;
+    if (accepted) turn.steered.push({ text, part });
+    else this.waiting.push(text);
+    turn.firstPart = accepted ? part : Infinity;
+    this.outbox = this.outbox.filter((piece) => piece.part === undefined || piece.part >= turn.firstPart);
+    this.flush();
+    if (!this.turn) this.runWaiting();
+  }
+
+  private runWaiting() {
+    if (!this.waiting.length || this.state !== "live") return;
+    const next = this.waiting.join("\n");
+    this.waiting = [];
+    void this.run(next);
   }
 
   private async run(prompt: string) {
     const turn: Turn = {
       id: `turn-${this.deps.clock.now()}-${++this.turnCount}`,
-      prompt, line: null, pieces: 0, cancelled: false,
+      caption: "", pieces: 0, cancelled: false, firstPart: 0, steering: 0, steered: [],
     };
     this.turn = turn;
     try {
       const reply = await this.deps.reply({ text: prompt, turnId: turn.id });
       await this.latePieces(turn, reply.pieces);
-      if (!turn.pieces && !turn.cancelled && reply.text) this.outbox.push({ turn, text: reply.text });
+      if (!turn.pieces && !turn.cancelled && reply.text && reply.part >= turn.firstPart) {
+        this.outbox.push({ turn, text: reply.text, part: reply.part });
+      }
+      // Accepted, but the turn ended before the agent wrote with them.
+      const unanswered = turn.steered.filter((words) => words.part > reply.part);
+      if (!turn.cancelled && this.turn === turn) this.waiting.unshift(...unanswered.map((words) => words.text));
     } catch (error) {
       if (!turn.cancelled) this.deps.onCaption(String(error));
     }
@@ -320,12 +358,7 @@ export class CallSession {
       this.outbox.push({ turn });
       this.flush();
     }
-    if (!this.waiting.length || this.state !== "live") return;
-    // Nothing of that answer was heard, so its question still stands.
-    const unanswered = turn.cancelled && !turn.line ? [turn.prompt] : [];
-    const next = [...unanswered, ...this.waiting].join("\n");
-    this.waiting = [];
-    void this.run(next);
+    this.runWaiting();
   }
 
   /** Pieces travel as events and can land after the reply itself. */
@@ -344,6 +377,7 @@ export class CallSession {
   private flush() {
     while (this.outbox.length && this.ready && !this.held && !this.userSpeaking) {
       const { turn, text } = this.outbox[0];
+      if (turn.steering) break;
       if (text !== undefined && turn !== this.openTurn) {
         // One voice at a time, and nothing new on a session about to end.
         if (this.speaking || this.switchDue) break;
@@ -358,12 +392,8 @@ export class CallSession {
 
   private say(turn: Turn, text: string) {
     this.deps.toFrame({ type: "anam:talk-chunk", turnId: turn.id, text });
-    if (!turn.line) {
-      turn.line = { who: this.persona.label, text: "" };
-      this.lines.push(turn.line);
-    }
-    turn.line.text += text;
-    this.deps.onCaption(`${turn.line.who}: ${turn.line.text.trim()}`);
+    turn.caption += text;
+    this.deps.onCaption(`${this.persona.label}: ${turn.caption.trim()}`);
     this.speaking = turn;
     // Anam reports the end of speech; this estimate covers a lost report.
     const now = this.deps.clock.now();
@@ -390,7 +420,6 @@ export class CallSession {
   }
 
   private cutVoice() {
-    if (this.speaking?.line) this.speaking.line.text += " [interrupted]";
     this.speaking = null;
     this.speakingUntil = 0;
     this.openTurn = null;
@@ -450,7 +479,6 @@ export class CallSession {
   }
 
   private onHistory(message: FrameMessage) {
-    this.historyCount = message.count ?? 0;
     if (message.lastRole === "persona" && !this.openTurn) this.voiceDone();
   }
 

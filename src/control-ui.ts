@@ -113,7 +113,8 @@ function mountCall(container: HTMLElement, host: FeatureHost, sessionKey?: strin
     },
     mint: (id) => feature.invoke("start_session", { persona: id }),
     reply: ({ text, turnId }) => feature.invoke("reply", { text, turnId, persona: persona.id, sessionKey }),
-    interrupt: (turnId) => feature.invoke("interrupt", { turnId, persona: persona.id, sessionKey }),
+    steer: (input) => feature.invoke("steer", input),
+    interrupt: (turnId) => feature.invoke("interrupt", { turnId }),
     record: (record) => {
       feature.invoke("handover", { ...record, persona: persona.id, sessionKey }).catch((error) => {
         ui.caption.textContent = `Call record failed: ${String(error)}`;
@@ -149,7 +150,7 @@ function mountCall(container: HTMLElement, host: FeatureHost, sessionKey?: strin
     session.type(text);
   };
 
-  const stopPieces = feature.on("reply_chunk", ({ turnId, text }) => session.replyPiece(turnId, text));
+  const stopPieces = feature.on("reply_chunk", (piece) => session.replyPiece(piece));
   const onMessage = (event: MessageEvent) => {
     if (event.source !== ui.frame.contentWindow) return;
     if (event.data?.type === "anam:frame-ready") {

@@ -26,28 +26,40 @@ export const contract = defineFeatureContract({
           text: Type.String({ minLength: 1, maxLength: 8000 }),
           persona: Type.Optional(Type.String({ maxLength: 128 })),
           sessionKey: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
-          turnId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+          turnId: Type.String({ minLength: 1, maxLength: 128 }),
         },
         { additionalProperties: false },
       ),
-      output: Type.Object({ text: Type.String(), pieces: Type.Integer({ minimum: 0 }) }),
+      output: Type.Object({
+        text: Type.String(),
+        pieces: Type.Integer({ minimum: 0 }),
+        part: Type.Integer({ minimum: 0 }),
+      }),
+    },
+    steer: {
+      kind: "action",
+      description: "Give new words to a running voice turn without stopping its tools; `part` is the first part of the answer that knows them.",
+      input: Type.Object(
+        {
+          turnId: Type.String({ minLength: 1, maxLength: 128 }),
+          text: Type.String({ minLength: 1, maxLength: 8000 }),
+        },
+        { additionalProperties: false },
+      ),
+      output: Type.Object({ accepted: Type.Boolean(), part: Type.Integer({ minimum: 0 }) }),
     },
     interrupt: {
       kind: "action",
-      description: "Cancel the in-flight voice reply turn (owner spoke over the agent).",
+      description: "Cancel a running voice turn and its tools.",
       input: Type.Object(
-        {
-          persona: Type.Optional(Type.String({ maxLength: 128 })),
-          sessionKey: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
-          turnId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
-        },
+        { turnId: Type.String({ minLength: 1, maxLength: 128 }) },
         { additionalProperties: false },
       ),
       output: Type.Object({ aborted: Type.Boolean() }),
     },
     handover: {
       kind: "action",
-      description: "Write the video-call record into the session: a start marker when the call connects, and duration, end reason and transcript when it ends, for any reason.",
+      description: "Write the video-call record into the session: a start marker when the call connects, and duration and reason when it ends.",
       input: Type.Object(
         {
           kind: Type.Union([Type.Literal("start"), Type.Literal("end")]),
@@ -55,7 +67,6 @@ export const contract = defineFeatureContract({
           sessionKey: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
           durationSec: Type.Optional(Type.Number({ minimum: 0 })),
           reason: Type.Optional(Type.String({ maxLength: 300 })),
-          transcript: Type.Optional(Type.String({ maxLength: 12000 })),
           anamSessionIds: Type.Optional(Type.Array(Type.String({ maxLength: 128 }), { maxItems: 32 })),
         },
         { additionalProperties: false },
@@ -77,6 +88,7 @@ export const contract = defineFeatureContract({
     reply_chunk: Type.Object({
       turnId: Type.String(),
       text: Type.String(),
+      part: Type.Integer({ minimum: 0 }),
     }),
   },
 });

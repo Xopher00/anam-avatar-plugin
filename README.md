@@ -16,11 +16,12 @@ are removed first. After 10 seconds without new text, for example during
 a slow tool, the speech stream is closed and the next text opens a new
 one. Anam closes a silent stream itself after 15 seconds.
 
-**Interrupting.** Anam stops speaking when it hears you. The plugin
-cancels the agent only when Anam recognises words, so a cough cancels
-nothing. Your new words run when the cancelled answer has stopped. If
-you had heard none of that answer, your earlier words are sent again
-with the new ones.
+**Interrupting.** Anam stops speaking when it hears you. The agent does
+not stop: it gets your words at its next step, as OpenClaw does for a
+chat message, and its tools go on. You hear the answer that knows your
+new words; the rest of the old answer is only in the chat. If the agent
+cannot take the words, they become the next turn. To cancel the work,
+say only "stop", "cancel" or "never mind". A cough does nothing.
 
 **Longer than 3 minutes.** Anam's free plan ends a session after 3
 minutes and allows one session at a time. From 2:30 the plugin changes
@@ -33,8 +34,8 @@ new session. Two failed connections in a row end the call.
 work it has already accepted, and the answer appears in the chat.
 
 **Record.** The chat gets "Video call with … started" when the call
-connects. When it ends, the chat gets the duration, the reason, the Anam
-session ids and the transcript. Search for "video call".
+connects. When it ends, the chat gets the duration, the reason and the
+Anam session ids. What was said is already in the chat, turn by turn.
 
 ## Settings
 
@@ -56,6 +57,9 @@ they are sent as Cloudflare Access headers.
 - A change of session at 2:52 can cut a sentence. The full text is in
   the chat.
 - Words that Anam did not speak because of a noise are not repeated.
+- If you speak while a command runs, the agent can answer you before the
+  command ends. The command's result then arrives in the chat and is not
+  spoken.
 - The browser console shows each session's length and why it closed.
   Lines start with `anam-avatar:`.
 
@@ -73,7 +77,8 @@ combine a new panel with an old call page.
 
 | File | Job |
 |---|---|
-| `src/index.ts` | Runs in the gateway: agent turns, tokens, call record |
+| `src/index.ts` | Runs in the gateway: tokens, call page, call record |
+| `src/agent-turns.ts` | Runs in the gateway: starts, steers and cancels the agent's turns |
 | `src/control-ui.ts` | The call screen |
 | `src/call-session.ts` | One call: turns, speech, change of session |
 | `src/call-frame.ts`, `src/call-logic.ts` | The page that runs the Anam SDK. It has its own security policy because the Control UI's policy blocks the SDK |

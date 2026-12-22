@@ -235,7 +235,7 @@ export function createFrameController(deps: {
     const ev = deps.events;
     listen(ev.MESSAGE_HISTORY_UPDATED, (messages: HistoryMessage[]) => {
       const last = messages[messages.length - 1];
-      post({ type: "anam:history", count: messages.length, lastRole: last?.role });
+      post({ type: "anam:history", lastRole: last?.role });
       if (last?.role !== "user") return;
       const key = last.id ?? `${messages.length}:${last.content}`;
       if (seenUser.has(key)) return;

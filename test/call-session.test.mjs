@@ -31,7 +31,8 @@ function fakeClock() {
 }
 
 // `reply` gets the turn and answers when the test says so.
-function rig({ connect = true, mintToken } = {}) {
+function rig({ connect = true, mintToken, steer = async () => ({ accepted: true, part: 1 }) } = {}) {
+  const steers = [];
   const clock = fakeClock();
   const sent = [];
   const records = [];
@@ -44,10 +45,11 @@ function rig({ connect = true, mintToken } = {}) {
     toFrame: (m) => sent.push(m),
     mint: async () => { mints++; return mintToken ? mintToken(mints) : { sessionToken: `tok${mints}` }; },
     reply: (input) => new Promise((resolve, reject) => turns.push({ ...input, resolve, reject })),
+    steer: (input) => { steers.push(input.text); return steer(input); },
     interrupt: async (turnId) => {
       interrupts.push(turnId);
       const turn = turns.find((t) => t.turnId === turnId);
-      clock.set(() => turn.resolve({ text: "", pieces: 0 }), 200);
+      clock.set(() => turn.resolve({ text: "", pieces: 0, part: 0 }), 200);
     },
     record: (r) => records.push(r),
     onState() {}, onCaption() {}, log() {},
@@ -56,11 +58,11 @@ function rig({ connect = true, mintToken } = {}) {
   const starts = () => sent.filter((m) => m.type === "anam:start");
   const frame = (type, extra = {}) => session.frameMessage({ type, session: starts().at(-1).session, ...extra });
   const h = {
-    clock, session, sent, records, turns, interrupts, starts, frame,
+    clock, session, sent, records, turns, interrupts, steers, starts, frame,
+    piece: (text, part = 0, turn = turns.at(-1)) => session.replyPiece({ turnId: turn.turnId, text, part }),
     mints: () => mints,
     status: () => status,
     spoken: () => sent.filter((m) => m.type === "anam:talk-chunk").map((m) => m.text),
-    transcript: () => { session.end("owner"); return records.at(-1).transcript; },
     ready: () => frame("anam:connected", { sessionId: `s${starts().length}` }),
     async call() {
       session.start();
@@ -77,30 +79,28 @@ function rig({ connect = true, mintToken } = {}) {
     // Anam reports the reply as fully spoken.
     voiceDone: () => frame("anam:history", { count: 2, lastRole: "persona" }),
     async answer(pieces, turn = turns.at(-1)) {
-      for (const piece of pieces) session.replyPiece(turn.turnId, piece);
-      turn.resolve({ text: pieces.join(""), pieces: pieces.length });
+      for (const text of pieces) h.piece(text, 0, turn);
+      turn.resolve({ text: pieces.join(""), pieces: pieces.length, part: 0 });
       await settle();
     },
   };
   return h;
 }
 
-test("a streamed reply is spoken once and is one transcript line", async () => {
+test("a streamed reply is spoken once", async () => {
   const h = rig();
   await h.call();
   await h.say("hi");
   await h.answer(["Hello ", "there. ", "How are you?"]);
   assert.deepEqual(h.spoken(), ["Hello ", "there. ", "How are you?"]);
   assert.equal(h.sent.at(-1).type, "anam:talk-end");
-  h.voiceDone();
-  assert.equal(h.transcript(), "You: hi\nmain: Hello there. How are you?");
 });
 
 test("a reply without pieces is spoken from its final text", async () => {
   const h = rig();
   await h.call();
   await h.say("hi");
-  h.turns[0].resolve({ text: "Hello.", pieces: 0 });
+  h.turns[0].resolve({ text: "Hello.", pieces: 0, part: 0 });
   await settle();
   assert.deepEqual(h.spoken(), ["Hello."]);
 });
@@ -109,37 +109,86 @@ test("pieces that land after the reply are still spoken", async () => {
   const h = rig();
   await h.call();
   await h.say("hi");
-  h.session.replyPiece(h.turns[0].turnId, "one ");
-  h.turns[0].resolve({ text: "one two", pieces: 2 });
+  h.piece("one ");
+  h.turns[0].resolve({ text: "one two", pieces: 2, part: 0 });
   await settle();
-  h.session.replyPiece(h.turns[0].turnId, "two");
+  h.piece("two");
   await settle();
   assert.deepEqual(h.spoken(), ["one ", "two"]);
   assert.equal(h.sent.at(-1).type, "anam:talk-end");
 });
 
-test("words during a run cancel it once, and nothing said is lost", async () => {
+test("words during a run go into it and cancel nothing", async () => {
   const h = rig();
   await h.call();
-  await h.say("book the flight");
-  await h.say("to Oslo");
-  await h.say("on Friday");
-  assert.equal(h.turns.length, 1, "the next run waits for the cancelled one");
-  await h.clock.advance(300);
-  assert.deepEqual(h.interrupts, [h.turns[0].turnId]);
-  assert.equal(h.turns[1].text, "book the flight\nto Oslo\non Friday");
-  assert.equal(h.transcript(), "You: book the flight\nYou: to Oslo\nYou: on Friday");
+  await h.say("run the report");
+  await h.say("for March");
+  assert.deepEqual(h.steers, ["for March"]);
+  assert.deepEqual(h.interrupts, []);
+  assert.equal(h.turns.length, 1);
 });
 
-test("a question whose answer had begun is not asked again", async () => {
+test("the rest of the old answer is not spoken, the new one is", async () => {
   const h = rig();
   await h.call();
   await h.say("tell me a story");
-  h.session.replyPiece(h.turns[0].turnId, "Once upon ");
-  await h.say("stop, what time is it?");
+  h.piece("Once upon ");
+  await h.say("a shorter one");
+  h.piece("a time ");
+  h.piece("Short: ", 1);
+  h.piece("the end.", 1);
+  h.turns[0].resolve({ text: "", pieces: 4, part: 1 });
+  await settle();
+  assert.deepEqual(h.spoken(), ["Once upon ", "Short: ", "the end."]);
+  assert.equal(h.turns.length, 1, "the words are answered, not asked again");
+});
+
+test("words the running turn refuses are the next turn", async () => {
+  const h = rig({ steer: async () => ({ accepted: false, part: 0 }) });
+  await h.call();
+  await h.say("one");
+  await h.say("two");
+  await h.say("three");
+  await h.answer(["old answer"]);
+  assert.deepEqual(h.spoken(), []);
+  assert.equal(h.turns[1].text, "two\nthree");
+  assert.deepEqual(h.interrupts, []);
+});
+
+test("words accepted too late to be answered are the next turn", async () => {
+  const h = rig();
+  await h.call();
+  await h.say("one");
+  await h.say("two");
+  h.turns[0].resolve({ text: "old answer", pieces: 0, part: 0 });
+  await settle();
+  assert.equal(h.turns[1].text, "two");
+});
+
+test("words that cross with the end of the turn are not lost", async () => {
+  let answer;
+  const h = rig({ steer: () => new Promise((resolve) => { answer = resolve; }) });
+  await h.call();
+  await h.say("one");
+  await h.say("two");
+  await h.answer([]);
+  answer({ accepted: false, part: 0 });
+  await settle();
+  assert.equal(h.turns[1].text, "two");
+});
+
+test("only a plain stop cancels the work", async () => {
+  const h = rig();
+  await h.call();
+  await h.say("run the report");
+  await h.say("stop using the old file");
+  assert.deepEqual(h.interrupts, []);
+  await h.say("Stop, please.");
   await h.clock.advance(300);
-  assert.equal(h.turns[1].text, "stop, what time is it?");
-  assert.match(h.transcript(), /main: Once upon {2}\[interrupted\]/);
+  assert.deepEqual(h.interrupts, [h.turns[0].turnId]);
+  assert.equal(h.turns.length, 1, "stop itself is not a question");
+  await h.say("hello");
+  assert.equal(h.turns[1].text, "hello");
 });
 
 test("noise without words cancels nothing and speech goes on", async () => {
@@ -147,12 +196,12 @@ test("noise without words cancels nothing and speech goes on", async () => {
   await h.call();
   await h.say("run the report");
   h.frame("anam:speech-started");
-  h.session.replyPiece(h.turns[0].turnId, "Done.");
+  h.piece("Done.");
   assert.deepEqual(h.spoken(), [], "held while there is sound");
   h.frame("anam:speech-ended");
   await h.clock.advance(1_600);
   assert.deepEqual(h.spoken(), ["Done."]);
-  assert.deepEqual(h.interrupts, []);
+  assert.deepEqual([...h.interrupts, ...h.steers], []);
 });
 
 test("a late interruption of an older reply changes nothing", async () => {
@@ -172,14 +221,13 @@ test("a stream without text for 10 s is ended; the next piece waits for the voic
   const h = rig();
   await h.call();
   await h.say("look it up");
-  const { turnId } = h.turns[0];
-  h.session.replyPiece(turnId, "Let me check. ");
+  h.piece("Let me check. ");
   await h.clock.advance(4_000);
   h.voiceDone();
   assert.equal(h.sent.filter((m) => m.type === "anam:talk-end").length, 0);
   await h.clock.advance(6_100);
   assert.equal(h.sent.at(-1).type, "anam:talk-end");
-  h.session.replyPiece(turnId, "Found it.");
+  h.piece("Found it.");
   assert.deepEqual(h.spoken(), ["Let me check. ", "Found it."]);
 });
 
@@ -188,7 +236,7 @@ test("the session is switched at the first pause after 2:30", async () => {
   await h.call();
   await h.clock.advance(149_000);
   await h.say("long question");
-  h.session.replyPiece(h.turns[0].turnId, "A long answer. ");
+  h.piece("A long answer. ");
   await h.clock.advance(2_000);
   assert.equal(h.starts().length, 1, "not while a reply is being spoken");
   await h.answer(["The end."]);
