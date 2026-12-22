@@ -18,10 +18,25 @@ export interface HistorySegment {
 
 export const IDLE_MS = 300_000;
 
-// Only a server-side close (the session cap / account switch) earns
-// a remint. Every other close ends the call with its reason.
-export function shouldRemint(reason: unknown): boolean {
-  return typeof reason === "string" && reason.includes("SERVER_CLOSED");
+// The plan cap ends a session as a NORMAL close (Anam: a session
+// reaching its length limit "shows as a normal end"), and an
+// account switch as SERVER_CLOSED. Both earn a remint, but only
+// once the session actually ran: a NORMAL/SERVER close seconds
+// after connect is a failed start, and reminting it would loop
+// burning pooled minutes. Mic/WebRTC/signalling closes end it.
+export const REMINT_MIN_SESSION_MS = 60_000;
+export function shouldRemint(reason: unknown, sessionAgeMs = 0, details?: unknown): boolean {
+  if (typeof details === "string" && /maximum length|max.*session|session.*limit/i.test(details)) return true;
+  if (typeof reason !== "string") return false;
+  if (!reason.includes("SERVER_CLOSED") && !reason.endsWith("_NORMAL")) return false;
+  return sessionAgeMs >= REMINT_MIN_SESSION_MS;
+}
+
+// Sentence chunks for one talk stream: Anam synthesizes per chunk,
+// so first audio waits for one sentence, not the whole reply.
+export function sentenceChunks(text: string): string[] {
+  const parts = text.match(/[^.!?…]+[.!?…]+["')\]]*\s*|[^.!?…]+$/g) ?? [text];
+  return parts.map((x) => x.trim()).filter(Boolean);
 }
 
 // Idle resets only on SDK speech events and talk-stream activity.
@@ -258,21 +273,29 @@ export function createFrameController(deps: {
     await client.streamToVideoElement(deps.videoId);
   }
 
-  async function talk(text: string) {
+  const talkStreams = new Map<string, TalkStreamLike>();
+  async function talkChunk(turnId: string, text: string, end: boolean) {
     if (!client) {
       deps.post({ type: "anam:delivery-failed", failure: { reason: "no-session" }, text });
       return;
     }
     deps.post({ type: "anam:talk-started", text });
     try {
-      const stream = client.createTalkMessageStream();
-      // No reply partials from runEmbeddedAgent: the completed
-      // reply goes as one chunk, still with SDK correlation,
-      // interruption and delivery semantics.
-      await stream.streamMessageChunk(text, false);
-      await stream.endMessage();
+      let stream = talkStreams.get(turnId);
+      if (!stream) {
+        stream = client.createTalkMessageStream();
+        talkStreams.set(turnId, stream);
+      }
+      for (const chunk of sentenceChunks(text)) {
+        await stream.streamMessageChunk(chunk, false);
+      }
+      if (end) {
+        talkStreams.delete(turnId);
+        await stream.endMessage();
+      }
       deps.post({ type: "anam:talk-sent", text });
     } catch (error) {
+      talkStreams.delete(turnId);
       deps.post({
         type: "anam:delivery-failed",
         failure: { reason: String((error as { message?: string })?.message ?? error) },
@@ -280,10 +303,18 @@ export function createFrameController(deps: {
       });
     }
   }
+  async function talk(text: string) {
+    await talkChunk("single", text, true);
+  }
 
-  async function handle(data: { type?: string; token?: string; text?: string }) {
+  async function handle(data: { type?: string; token?: string; text?: string; turnId?: string; end?: boolean }) {
     if (data.type === "anam:start" && data.token) {
+      talkStreams.clear();
       await start(data.token);
+    } else if (data.type === "anam:talk-chunk" && data.text) {
+      await talkChunk(data.turnId ?? "single", data.text, data.end === true);
+    } else if (data.type === "anam:talk-end") {
+      await talkChunk(data.turnId ?? "single", "", true);
     } else if (data.type === "anam:talk" && data.text) {
       await talk(data.text);
     } else if (data.type === "anam:mute") {

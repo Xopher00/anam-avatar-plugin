@@ -26,6 +26,7 @@ export const contract = defineFeatureContract({
           text: Type.String({ minLength: 1, maxLength: 8000 }),
           persona: Type.Optional(Type.String({ maxLength: 128 })),
           sessionKey: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+          turnId: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
         },
         { additionalProperties: false },
       ),
@@ -59,5 +60,12 @@ export const contract = defineFeatureContract({
       }),
     },
   },
-  events: {},
+  events: {
+    // Visible reply text as it is produced (commentary before tool
+    // calls), so speech starts before the whole turn finishes.
+    reply_chunk: Type.Object({
+      turnId: Type.String(),
+      text: Type.String(),
+    }),
+  },
 });

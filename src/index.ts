@@ -39,7 +39,7 @@ export default defineFeaturePlugin({
   contract,
   name: "Anam Avatar",
   description: "Anam face layer for OpenClaw, client-side brain.",
-  setup(api) {
+  setup(api, events) {
     const config = ((api as { pluginConfig?: PluginConfig }).pluginConfig ??
       (api.config as { plugins?: { entries?: Record<string, { config?: PluginConfig }> } })
         ?.plugins?.entries?.["anam-avatar"]?.config ??
@@ -81,7 +81,12 @@ export default defineFeaturePlugin({
     // turn, never cached: /new or a reset changes it. If the
     // session changed between lookup and run (writer admission),
     // re-lookup and retry exactly once, logging both id prefixes.
-    const runTurn = async (persona: string | undefined, sessionKey: string | undefined, prompt: string) => {
+    const runTurn = async (
+      persona: string | undefined,
+      sessionKey: string | undefined,
+      prompt: string,
+      onChunk?: (text: string) => void,
+    ) => {
       const agentId = personaOf(persona).agentId;
       const key = sessionKey ?? `agent:${agentId}:main`;
       if (!key.startsWith(`agent:${agentId}:`)) {
@@ -99,7 +104,16 @@ export default defineFeaturePlugin({
           timeoutMs: api.runtime.agent.resolveAgentTimeoutMs({ cfg: api.config }),
           prompt,
           config: api.config,
-        });
+          // Visible text produced before tool calls streams to the
+          // face as it lands; the final payload is the remainder.
+          ...(onChunk
+            ? {
+                onCommentaryText: ({ text }: { text: string }) => {
+                  if (text?.trim()) onChunk(text);
+                },
+              }
+            : {}),
+        } as Parameters<typeof api.runtime.agent.runEmbeddedAgent>[0]);
         return { sessionId: entry.sessionId as string, result };
       };
       try {
@@ -117,8 +131,13 @@ export default defineFeaturePlugin({
       }
     };
     return {
-      async reply({ text, persona, sessionKey }: { text: string; persona?: string; sessionKey?: string }) {
-        const result = await runTurn(persona, sessionKey, text);
+      async reply({ text, persona, sessionKey, turnId }: { text: string; persona?: string; sessionKey?: string; turnId?: string }) {
+        const result = await runTurn(
+          persona,
+          sessionKey,
+          text,
+          turnId ? (chunk) => events.emit("reply_chunk", { turnId, text: chunk }) : undefined,
+        );
         const payloads = (result as { payloads?: Array<{ text?: string }> }).payloads ?? [];
         const replyText = payloads.map((x) => x.text ?? "").join("\n").trim();
         if (!replyText) throw new Error("anam-avatar: agent returned no text");

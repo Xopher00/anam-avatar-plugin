@@ -106,15 +106,21 @@ test("close reason and details forwarded verbatim; sessionId captured", async ()
   });
 });
 
-test("only server-closed remints", () => {
-  assert.equal(shouldRemint("CONNECTION_CLOSED_CODE_SERVER_CLOSED_CONNECTION"), true);
+test("cap close remints: NORMAL or SERVER_CLOSED after the session ran", () => {
+  // The plan cap is a NORMAL close; 0.3.0 reminting only on
+  // SERVER_CLOSED ended every call at exactly 3 minutes.
+  assert.equal(shouldRemint("CONNECTION_CLOSED_CODE_NORMAL", 180_000), true);
+  assert.equal(shouldRemint("CONNECTION_CLOSED_CODE_SERVER_CLOSED_CONNECTION", 180_000), true);
+  assert.equal(shouldRemint("CONNECTION_CLOSED_CODE_NORMAL", 5_000, "This conversation reached the maximum length."), true);
+  // A close seconds after connect is a failed start, not a cap.
+  assert.equal(shouldRemint("CONNECTION_CLOSED_CODE_NORMAL", 5_000), false);
+  assert.equal(shouldRemint("CONNECTION_CLOSED_CODE_SERVER_CLOSED_CONNECTION", 5_000), false);
   for (const code of [
-    "CONNECTION_CLOSED_CODE_NORMAL",
     "CONNECTION_CLOSED_CODE_MICROPHONE_PERMISSION_DENIED",
     "CONNECTION_CLOSED_CODE_SIGNALLING_CLIENT_CONNECTION_FAILURE",
     "CONNECTION_CLOSED_CODE_WEBRTC_FAILURE",
     undefined,
-  ]) assert.equal(shouldRemint(code), false, String(code));
+  ]) assert.equal(shouldRemint(code, 180_000), false, String(code));
 });
 
 test("talk uses one stream per reply: chunk then end, in order", async () => {

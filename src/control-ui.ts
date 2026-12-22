@@ -49,6 +49,13 @@ export default defineControlUiPlugin({
         // Call record: one history segment per Anam session, kept
         // as the SDK reported it, concatenated only at handover.
         let segments: HistorySegment[] = [];
+        // Turns this page itself saw, in order. The handover uses
+        // these first: SDK history alone came back empty on a real
+        // call (2026-12-22), and a record with no transcript is the
+        // failure being fixed.
+        let localLines: string[] = [];
+        let sessionConnectedAt = 0;
+        const streamedByTurn = new Map<string, string>();
         let callStartedAt = 0;
         let connectStartedAt = 0;
         let speechEndedAt = 0;
@@ -247,7 +254,7 @@ export default defineControlUiPlugin({
                   sessionKey,
                   durationSec: callStartedAt ? (Date.now() - callStartedAt) / 1000 : 0,
                   reason: reason ?? "unknown",
-                  transcript: formatTranscript(segments, manLabel).slice(0, 11_000),
+                  transcript: (localLines.join("\n") || formatTranscript(segments, manLabel)).slice(0, 11_000),
                   anamSessionIds: segments.map((s) => s.sessionId).filter(Boolean),
                 };
           feature.invoke("handover", payload).catch((error) => {
@@ -268,21 +275,44 @@ export default defineControlUiPlugin({
           resend.clear();
         };
 
-        const speak = (text: string) => {
+        const speak = (text: string, turnId?: string) => {
           resend.noteTalk(text);
+          localLines.push(`${manLabel}: ${text}`);
           caption.textContent = `${manLabel}: ${text}`;
-          toFrame({ type: "anam:talk", text });
+          if (turnId) toFrame({ type: "anam:talk-chunk", turnId, text, end: true });
+          else toFrame({ type: "anam:talk", text });
         };
 
         const answerTurn = async (text: string) => {
           caption.textContent = `You: ${text}`;
+          localLines.push(`You: ${text}`);
+          const turnId = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          streamedByTurn.set(turnId, "");
           try {
-            const reply = await feature.invoke("reply", { text, persona: man, sessionKey });
-            speak(reply.text);
+            const reply = await feature.invoke("reply", { text, persona: man, sessionKey, turnId });
+            const streamed = streamedByTurn.get(turnId) ?? "";
+            // Commentary chunks already spoken; speak only what the
+            // final text adds beyond them, never the whole reply twice.
+            const rest = streamed && reply.text.startsWith(streamed)
+              ? reply.text.slice(streamed.length).trim()
+              : streamed && streamed.includes(reply.text)
+                ? ""
+                : reply.text;
+            if (rest) speak(rest, turnId);
+            else toFrame({ type: "anam:talk-end", turnId });
           } catch (error) {
             caption.textContent = String(error);
+          } finally {
+            streamedByTurn.delete(turnId);
           }
         };
+        feature.on("reply_chunk", ({ turnId, text }) => {
+          if (!streamedByTurn.has(turnId) || !text?.trim()) return;
+          streamedByTurn.set(turnId, `${streamedByTurn.get(turnId)}${text}`);
+          localLines.push(`${manLabel}: ${text}`);
+          caption.textContent = `${manLabel}: ${text}`;
+          toFrame({ type: "anam:talk-chunk", turnId, text, end: false });
+        });
 
         const startWithToken = (token: string) => {
           connectStartedAt = Date.now();
@@ -309,6 +339,7 @@ export default defineControlUiPlugin({
           if (isSpeechActivity(data.type)) idle.reset();
           if (data.type === "anam:speech-ended") speechEndedAt = Date.now();
           if (data.type === "anam:connected") {
+            sessionConnectedAt = Date.now();
             const wasRemint = reminting;
             reminting = false;
             segments.push({ sessionId: data.sessionId ?? "", messages: [] });
@@ -346,7 +377,7 @@ export default defineControlUiPlugin({
             // Only a server close (cap / account switch) remints,
             // with the pre-minted token; the frame tears the old
             // client down. Every other close ends the call.
-            if ((live || connecting) && shouldRemint(data.reason)) {
+            if ((live || connecting) && shouldRemint(data.reason, sessionConnectedAt ? Date.now() - sessionConnectedAt : 0, data.details)) {
               reminting = true;
               status.textContent = "Reconnecting…";
               try {
@@ -380,6 +411,8 @@ export default defineControlUiPlugin({
           status.textContent = "Connecting…";
           caption.textContent = "";
           segments = [];
+          localLines = [];
+          sessionConnectedAt = 0;
           recordWritten = false;
           resend.clear();
           lastTurnMs = 0;
