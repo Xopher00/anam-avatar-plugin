@@ -31,9 +31,23 @@ jobs:
           name: package
           path: package.tgz*
 
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.22.1
+          cache: npm
+      - name: Connect a call in Chromium and Firefox
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx playwright install --with-deps chromium firefox
+          npm run test:browser
+
   publish:
     if: github.event_name == 'push'
-    needs: build
+    needs: [build, browser]
     runs-on: ubuntu-latest
     permissions:
       contents: write

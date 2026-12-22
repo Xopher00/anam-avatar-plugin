@@ -2,6 +2,7 @@
 // shell's CSP blocks the Anam SDK.
 import { createClient, AnamEvent } from "@anam-ai/js-sdk";
 import { createFrameController, type AnamClientLike, type FrameCommand } from "./call-logic.js";
+import { VERSION } from "./version.js";
 
 const COVER = "position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .2s;pointer-events:none";
 
@@ -61,7 +62,7 @@ video.addEventListener("playing", () => {
 let parentOrigin = "";
 
 const frame = createFrameController({
-  createClient: (token) => createClient(token) as unknown as AnamClientLike,
+  createClient: (token): AnamClientLike => createClient(token),
   events: AnamEvent,
   post: (message) => {
     if (message.type === "anam:error") errorNote.textContent = String(message.message);
@@ -86,4 +87,4 @@ window.addEventListener("message", (event) => {
   frame.handle(command).catch((error) => console.warn(`anam-avatar: ${command.type} failed: ${String(error)}`));
 });
 
-window.parent.postMessage({ type: "anam:frame-ready" }, "*");
+window.parent.postMessage({ type: "anam:frame-ready", version: VERSION }, "*");

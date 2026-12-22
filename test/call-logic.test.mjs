@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { createFrameController, isSessionChangedError } from "../dist/call-logic.js";
+import { VERSION } from "../dist/version.js";
+
+test("the call page's version is the package's", () => {
+  assert.equal(VERSION, JSON.parse(readFileSync("package.json", "utf8")).version);
+});
 
 const EVENTS = Object.fromEntries([
   "MESSAGE_HISTORY_UPDATED", "SESSION_READY", "CONNECTION_CLOSED", "USER_SPEECH_STARTED",

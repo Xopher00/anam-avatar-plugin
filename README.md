@@ -62,8 +62,14 @@ they are sent as Cloudflare Access headers.
 ## Development
 
 Needs Node 24. `npm ci --ignore-scripts`, then `npm test` and
-`npm run build`. A commit on `main` publishes the package as the release
-`build-<commit>`.
+`npm run build`. `npm run test:browser` connects a call to a fake Anam in
+Chromium and Firefox; run `npx playwright install chromium firefox` once
+before it. A commit on `main` publishes the package as the release
+`build-<commit>` when all tests pass.
+
+Each release needs a new version, in `package.json` and `src/version.ts`.
+The version is part of the call page's address, so a browser cannot
+combine a new panel with an old call page.
 
 | File | Job |
 |---|---|

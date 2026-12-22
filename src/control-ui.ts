@@ -3,6 +3,7 @@ import { createFeatureClient } from "openclaw/plugin-sdk/feature-contract";
 import { contract } from "./contract.js";
 import { CallSession, type CallState, type Persona } from "./call-session.js";
 import type { Clock } from "./call-logic.js";
+import { VERSION } from "./version.js";
 import "./control-ui.css";
 
 const browserClock: Clock = {
@@ -30,7 +31,7 @@ function button(className: string, text: string, label = text): HTMLButtonElemen
 function buildStage() {
   const stage = element("section", "anam-stage");
   const frame = document.createElement("iframe");
-  frame.src = "/plugins/anam-avatar/call";
+  frame.src = `/plugins/anam-avatar/call?v=${VERSION}`;
   frame.allow = "microphone; autoplay";
   frame.title = "Anam call";
 
@@ -61,7 +62,29 @@ function buildStage() {
   return { stage, frame, name, status, caption, men, mute, call, typer, input, send };
 }
 
-type FeatureHost = Parameters<typeof createFeatureClient>[1];
+function personaChips(personas: Persona[], choose: (persona: Persona) => void): HTMLButtonElement[] {
+  const chips = personas.map((persona) => {
+    const chip = button("", persona.label);
+    chip.onclick = () => {
+      for (const other of chips) other.setAttribute("aria-pressed", String(other === chip));
+      choose(persona);
+    };
+    return chip;
+  });
+  return chips;
+}
+
+function bindMute(mute: HTMLButtonElement, setMuted: (muted: boolean) => void) {
+  let muted = false;
+  mute.onclick = () => {
+    muted = !muted;
+    setMuted(muted);
+    mute.textContent = muted ? "🔇" : "🎙";
+    mute.setAttribute("aria-label", muted ? "Unmute microphone" : "Mute microphone");
+  };
+}
+
+type FeatureHost =Parameters<typeof createFeatureClient>[1];
 
 // Without a sessionKey (the sidebar page) voice turns run in the
 // agent's main session.
@@ -70,9 +93,9 @@ function mountCall(container: HTMLElement, host: FeatureHost, sessionKey?: strin
   const ui = buildStage();
   let persona: Persona = { id: "main", label: "main" };
   let chips: HTMLButtonElement[] = [];
-  let muted = false;
   // Not our own origin: this page runs on OpenClaw's sandbox origin.
   let frameOrigin = "";
+  let notReady = "The call window is not ready yet.";
 
   const onState = (state: CallState) => {
     const live = state === "live";
@@ -102,34 +125,21 @@ function mountCall(container: HTMLElement, host: FeatureHost, sessionKey?: strin
     log,
   });
 
-  const choose = (next: Persona) => {
-    persona = next;
-    ui.name.textContent = next.label;
-    for (const chip of chips) chip.setAttribute("aria-pressed", String(chip.dataset.persona === next.id));
-    session.setPersona(next);
-  };
   const showPersonas = (personas: Persona[]) => {
-    chips = personas.map((candidate) => {
-      const chip = button("", candidate.label);
-      chip.dataset.persona = candidate.id;
-      chip.disabled = session.active;
-      chip.onclick = () => choose(candidate);
-      return chip;
+    chips = personaChips(personas, (next) => {
+      persona = next;
+      ui.name.textContent = next.label;
+      session.setPersona(next);
     });
     ui.men.replaceChildren(...chips);
-    if (!session.active) choose(personas[0]);
+    if (!session.active) chips[0].click();
   };
 
-  ui.mute.onclick = () => {
-    muted = !muted;
-    session.setMuted(muted);
-    ui.mute.textContent = muted ? "🔇" : "🎙";
-    ui.mute.setAttribute("aria-label", muted ? "Unmute microphone" : "Mute microphone");
-  };
+  bindMute(ui.mute, (muted) => session.setMuted(muted));
   ui.call.onclick = () => {
     if (session.active) session.end("owner");
     else if (frameOrigin) session.start();
-    else ui.caption.textContent = "The call window is not ready yet.";
+    else ui.caption.textContent = notReady;
   };
   ui.typer.onsubmit = (event) => {
     event.preventDefault();
@@ -143,6 +153,12 @@ function mountCall(container: HTMLElement, host: FeatureHost, sessionKey?: strin
   const onMessage = (event: MessageEvent) => {
     if (event.source !== ui.frame.contentWindow) return;
     if (event.data?.type === "anam:frame-ready") {
+      if (event.data.version !== VERSION) {
+        log(`call page is version ${event.data.version ?? "unknown"}, the panel is ${VERSION}`);
+        notReady = "The plugin was updated. Reload this page with Ctrl+Shift+R.";
+        ui.caption.textContent = notReady;
+        return;
+      }
       frameOrigin = event.origin;
       session.frameReady();
     } else if (frameOrigin && event.origin === frameOrigin) {

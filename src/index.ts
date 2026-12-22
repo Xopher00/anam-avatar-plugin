@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
 import { contract } from "./contract.js";
+import { VERSION } from "./version.js";
 import {
   ReplyText,
   SpeechFilter,
@@ -27,7 +28,7 @@ const DEFAULT_PERSONAS: Persona[] = [{ id: "main", label: "main", agentId: "main
 const CALL_HTML = `<!doctype html>
 <html><head><meta charset="utf-8"><title>Anam call</title></head>
 <body style="margin:0;font-family:system-ui">
-<script src="/plugins/anam-avatar/call/bundle.js"></script>
+<script src="/plugins/anam-avatar/call/bundle.js?v=${VERSION}"></script>
 </body></html>`;
 
 const CALL_CSP = [
@@ -65,7 +66,7 @@ export default defineFeaturePlugin({
           res.writeHead(200, {
             "Content-Type": "text/javascript; charset=utf-8",
             "Content-Security-Policy": CALL_CSP,
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-store",
           });
           res.end(readFileSync(bundle));
           return true;
@@ -75,7 +76,7 @@ export default defineFeaturePlugin({
             "Content-Type": "text/html; charset=utf-8",
             "Content-Security-Policy": CALL_CSP,
             "Permissions-Policy": "microphone=(self), autoplay=(self)",
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-store",
           });
           res.end(CALL_HTML);
           return true;
