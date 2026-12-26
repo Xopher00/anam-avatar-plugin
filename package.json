@@ -20,14 +20,14 @@
   },
   "dependencies": {
     "@anam-ai/js-sdk": "^4.31.0",
-    "typebox": "^1.4.10"
+    "typebox": "^1.4.12"
   },
   "devDependencies": {
     "esbuild": "0.28.2",
     "openclaw": "2026.12.19",
-    "playwright": "1.61.1",
+    "playwright": "1.66.1",
     "typescript": "7.1.2",
-    "ws": "8.23.0"
+    "ws": "8.23.4"
   },
   "openclaw": {
     "extensions": [
