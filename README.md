@@ -35,7 +35,9 @@ work it has already accepted, and the answer appears in the chat.
 
 **Record.** The chat gets "Video call with … started" when the call
 connects. When it ends, the chat gets the duration, the reason and the
-Anam session ids. What was said is already in the chat, turn by turn.
+Anam session ids. These are notices: the agent does not read them in
+the chat, but gets the same text as context for a later turn. What was
+said is already in the chat, turn by turn.
 
 ## Settings
 
