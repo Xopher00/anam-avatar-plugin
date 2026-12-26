@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
 import { dirname, join } from "node:path";
@@ -44,17 +45,21 @@ function recordText(label, input) {
         // chat, so nobody has to eyeball the status line mid-call.
         (replies.length ? ` Reply times, speech end to first audio sent: ${replies.join(", ")}.` : "");
 }
-async function appendToChat(api, agentId, sessionKey, text) {
-    const entry = await api.runtime.agent.session.getSessionEntryAsync({ agentId, sessionKey });
-    if (!entry?.sessionId)
+async function appendToChat(api, agentId, sessionKey, type, text) {
+    const generation = await api.runtime.system.captureSessionGeneration({ agentId, sessionKey });
+    if (!generation)
         throw new Error(`anam-avatar: no session found for ${sessionKey}`);
-    const sdk = await import("openclaw/plugin-sdk/session-transcript-runtime");
-    const target = { agentId, sessionKey, sessionId: entry.sessionId, config: api.config };
-    await sdk.appendSessionTranscriptMessageByIdentity({
-        ...target,
-        message: { role: "user", content: [{ type: "text", text }], timestamp: Date.now() },
+    const result = await api.runtime.system.postSessionNotice({
+        generation,
+        notice: { type, text, data: {} },
+        idempotencyKey: `anam-avatar:${randomUUID()}`,
+        // The model never sees the notice row, only this.
+        systemEvent: text,
     });
-    await sdk.publishSessionTranscriptUpdateByIdentity?.(target).catch((error) => console.warn(`anam-avatar: the chat shows the call record after a reload: ${String(error)}`));
+    if (result.status !== "posted") {
+        const why = result.status === "failed" ? result.error : result.reason;
+        throw new Error(`anam-avatar: call record ${result.status}: ${why}`);
+    }
 }
 // https.request, not fetch. Measured 2026-12-21: supply answered
 // POST /tala-session 200 in about 1 s on every attempt and Node
@@ -130,7 +135,8 @@ const plugin = defineFeaturePlugin({
             interrupt: (input) => turns.interrupt(input),
             async handover(input) {
                 const { label, agentId } = personaOf(input.persona);
-                await appendToChat(api, agentId, sessionKeyOf(agentId, input.sessionKey), recordText(label, input));
+                const type = input.kind === "start" ? "call-started" : "call-ended";
+                await appendToChat(api, agentId, sessionKeyOf(agentId, input.sessionKey), type, recordText(label, input));
                 return { recorded: true };
             },
             async personas() {
