@@ -1,0 +1,156 @@
+import { readFileSync } from "node:fs";
+import { request as httpsRequest } from "node:https";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
+import { getToolPluginMetadata } from "openclaw/plugin-sdk/tool-plugin";
+import { Type } from "typebox";
+import { createAgentTurns, sessionKeyOf } from "./agent-turns.js";
+import { formatDuration } from "./call-logic.js";
+import { contract } from "./contract.js";
+import { VERSION } from "./version.js";
+/** `id` names the face and voice at the supply, `agentId` the OpenClaw agent that answers. */
+const Persona = Type.Object({ id: Type.String(), label: Type.String(), agentId: Type.String() }, { additionalProperties: false });
+const PluginConfig = Type.Object({ supplyUrl: Type.Optional(Type.String({ format: "uri" })), personas: Type.Optional(Type.Array(Persona)) }, { additionalProperties: false });
+// One persona until a man actually has his own agent and face:
+// placeholder picker entries that all answer as main are worse
+// than no picker.
+const DEFAULT_PERSONAS = [{ id: "main", label: "Lucien", agentId: "main" }];
+const CALL_HTML = `<!doctype html>
+<html><head><meta charset="utf-8"><title>Anam call</title></head>
+<body style="margin:0;font-family:system-ui">
+<script src="/plugins/anam-avatar/call/bundle.js?v=${VERSION}"></script>
+</body></html>`;
+const CALL_CSP = [
+    "default-src 'none'",
+    "script-src 'self'",
+    "connect-src https://api.anam.ai https://connect.anam.ai wss://connect.anam.ai",
+    // Anam's storage for idle videos, as returned by its avatar API.
+    "media-src 'self' blob: https://anam-prod.3b4e2c62766b488dfadbba0f05120797.r2.cloudflarestorage.com",
+    "img-src 'self' data: blob:",
+    "style-src 'unsafe-inline'",
+    "base-uri 'none'",
+    "frame-ancestors 'self'",
+].join("; ");
+// What was said is not repeated here: every voice turn is already in the chat.
+function recordText(label, input) {
+    if (input.kind === "start")
+        return `Video call with ${label} started.`;
+    const ids = input.anamSessionIds ?? [];
+    const replies = (input.replyMs ?? []).map((ms) => `${(ms / 1000).toFixed(1)}s`);
+    return `Video call with ${label} ended after ${formatDuration(input.durationSec ?? 0)} (${input.reason ?? "unknown"}).` +
+        (ids.length ? ` Anam session${ids.length > 1 ? "s" : ""}: ${ids.join(", ")}.` : "") +
+        // Timings ride the handover record that already lands in the
+        // chat, so nobody has to eyeball the status line mid-call.
+        (replies.length ? ` Reply times, speech end to first audio sent: ${replies.join(", ")}.` : "");
+}
+async function appendToChat(api, agentId, sessionKey, text) {
+    const entry = await api.runtime.agent.session.getSessionEntryAsync({ agentId, sessionKey });
+    if (!entry?.sessionId)
+        throw new Error(`anam-avatar: no session found for ${sessionKey}`);
+    const sdk = await import("openclaw/plugin-sdk/session-transcript-runtime");
+    const target = { agentId, sessionKey, sessionId: entry.sessionId, config: api.config };
+    await sdk.appendSessionTranscriptMessageByIdentity({
+        ...target,
+        message: { role: "user", content: [{ type: "text", text }], timestamp: Date.now() },
+    });
+    await sdk.publishSessionTranscriptUpdateByIdentity?.(target).catch((error) => console.warn(`anam-avatar: the chat shows the call record after a reload: ${String(error)}`));
+}
+// https.request, not fetch. Measured 2026-12-21: supply answered
+// POST /tala-session 200 in about 1 s on every attempt and Node
+// fetch in the Sprite was healthy, but fetch inside the gateway
+// process never completed receiving the response (30 s timeout).
+// Cause inside the gateway is unproven; https.request completes.
+// Do not swap back without a live call proving fetch completes.
+function postJson(url, headers, body) {
+    const payload = JSON.stringify(body);
+    return new Promise((resolve, reject) => {
+        const request = httpsRequest(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload), ...headers },
+            timeout: 30_000,
+        }, (response) => {
+            const chunks = [];
+            response.on("data", (chunk) => chunks.push(chunk));
+            response.on("end", () => resolve({ status: response.statusCode ?? 0, text: Buffer.concat(chunks).toString() }));
+        });
+        request.on("timeout", () => request.destroy(new Error("timeout after 30s")));
+        request.on("error", (error) => reject(new Error(`supply request to ${new URL(url).host} failed: ${error.code ?? ""} ${error.message}`)));
+        request.end(payload);
+    });
+}
+function accessHeaders() {
+    const { CF_ACCESS_CLIENT_ID: id, CF_ACCESS_CLIENT_SECRET: secret } = process.env;
+    return id && secret ? { "CF-Access-Client-Id": id, "CF-Access-Client-Secret": secret } : {};
+}
+function registerCallPage(api) {
+    const shared = { "Content-Security-Policy": CALL_CSP, "Cache-Control": "no-store" };
+    api.registerHttpRoute({
+        path: "/plugins/anam-avatar/call",
+        match: "prefix",
+        auth: "plugin",
+        handler(req, res) {
+            const { pathname } = new URL(req.url ?? "/", "http://localhost");
+            if (pathname === "/plugins/anam-avatar/call/bundle.js") {
+                res.writeHead(200, { ...shared, "Content-Type": "text/javascript; charset=utf-8" });
+                res.end(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "call-frame.js")));
+            }
+            else if (pathname === "/plugins/anam-avatar/call") {
+                res.writeHead(200, {
+                    ...shared,
+                    "Content-Type": "text/html; charset=utf-8",
+                    "Permissions-Policy": "microphone=(self), autoplay=(self)",
+                });
+                res.end(CALL_HTML);
+            }
+            else {
+                res.writeHead(404);
+                res.end();
+            }
+            return true;
+        },
+    });
+}
+const plugin = defineFeaturePlugin({
+    contract,
+    name: "Anam Avatar",
+    description: "Anam face layer for OpenClaw, client-side brain.",
+    setup(api, events) {
+        const config = (api.pluginConfig ??
+            api.config
+                ?.plugins?.entries?.["anam-avatar"]?.config ??
+            {});
+        const personas = config.personas?.length ? config.personas : DEFAULT_PERSONAS;
+        const personaOf = (id) => personas.find((p) => p.id === id) ?? personas[0];
+        registerCallPage(api);
+        const turns = createAgentTurns(api, (piece) => events.emit("reply_chunk", piece));
+        return {
+            reply: ({ text, persona, sessionKey, turnId }) => turns.reply({ turnId, text, sessionKey, agentId: personaOf(persona).agentId }),
+            steer: (input) => turns.steer(input),
+            interrupt: (input) => turns.interrupt(input),
+            async handover(input) {
+                const { label, agentId } = personaOf(input.persona);
+                await appendToChat(api, agentId, sessionKeyOf(agentId, input.sessionKey), recordText(label, input));
+                return { recorded: true };
+            },
+            async personas() {
+                return { personas };
+            },
+            async start_session({ persona }) {
+                const supplyUrl = config.supplyUrl ?? process.env.ANAM_SUPPLY_URL;
+                if (!supplyUrl)
+                    throw new Error("anam-avatar: set plugins.entries.anam-avatar.config.supplyUrl");
+                const { status, text } = await postJson(supplyUrl, accessHeaders(), { man: personaOf(persona).id });
+                if (status < 200 || status >= 300)
+                    throw new Error(`supply ${status}: ${text}`);
+                const { sessionToken, idleVideoUrl } = JSON.parse(text);
+                return { sessionToken, ...(idleVideoUrl ? { idleVideoUrl } : {}) };
+            },
+        };
+    },
+});
+// Workaround: defineFeaturePlugin has no settings option and declares none.
+const metadata = getToolPluginMetadata(plugin);
+if (metadata)
+    metadata.configSchema = { ...PluginConfig };
+export default plugin;

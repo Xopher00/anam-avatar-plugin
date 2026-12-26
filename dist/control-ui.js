@@ -1,0 +1,199 @@
+import { defineControlUiPlugin } from "openclaw/plugin-sdk/control-ui";
+import { createFeatureClient } from "openclaw/plugin-sdk/feature-contract";
+import { contract } from "./contract.js";
+import { CallSession } from "./call-session.js";
+import { VERSION } from "./version.js";
+import "./control-ui.css";
+const browserClock = {
+    now: () => Date.now(),
+    set: (fn, ms) => setTimeout(fn, ms),
+    clear: (handle) => clearTimeout(handle),
+};
+const log = (text) => console.warn(`anam-avatar: ${text}`);
+function element(tag, className, text = "") {
+    const node = document.createElement(tag);
+    node.className = className;
+    node.textContent = text;
+    return node;
+}
+function button(className, text, label = text) {
+    const node = element("button", className, text);
+    node.type = "button";
+    node.setAttribute("aria-label", label);
+    return node;
+}
+function buildStage() {
+    const stage = element("section", "anam-stage");
+    const frame = document.createElement("iframe");
+    frame.src = `/plugins/anam-avatar/call?v=${VERSION}`;
+    frame.allow = "microphone; autoplay";
+    frame.title = "Anam call";
+    const topbar = element("div", "anam-topbar");
+    const name = element("div", "anam-name", "main");
+    const status = element("output", "anam-status", "Not in a call");
+    status.setAttribute("aria-live", "polite");
+    topbar.append(name, status);
+    const caption = element("div", "anam-caption");
+    caption.setAttribute("aria-live", "polite");
+    const men = element("div", "anam-men");
+    const controls = element("div", "anam-controls");
+    const mute = button("anam-round", "🎙", "Mute microphone");
+    const call = button("anam-call", "📞", "Start call");
+    controls.append(mute, call);
+    const typer = element("form", "anam-typer");
+    const input = document.createElement("input");
+    input.placeholder = "Type instead of speaking…";
+    input.setAttribute("aria-label", "Type instead of speaking");
+    const send = element("button", "", "Send");
+    send.type = "submit";
+    typer.append(input, send);
+    const bottom = element("div", "anam-bottom");
+    bottom.append(caption, men, controls, typer);
+    stage.append(frame, topbar, bottom);
+    return { stage, frame, name, status, caption, men, mute, call, typer, input, send };
+}
+function personaChips(personas, choose) {
+    const chips = personas.map((persona) => {
+        const chip = button("", persona.label);
+        chip.onclick = () => {
+            for (const other of chips)
+                other.setAttribute("aria-pressed", String(other === chip));
+            choose(persona);
+        };
+        return chip;
+    });
+    return chips;
+}
+function bindMute(mute, setMuted) {
+    let muted = false;
+    mute.onclick = () => {
+        muted = !muted;
+        setMuted(muted);
+        mute.textContent = muted ? "🔇" : "🎙";
+        mute.setAttribute("aria-label", muted ? "Unmute microphone" : "Mute microphone");
+    };
+}
+// Without a sessionKey (the sidebar page) voice turns run in the
+// agent's main session.
+function mountCall(container, host, sessionKey) {
+    const feature = createFeatureClient(contract, host);
+    const ui = buildStage();
+    let persona = { id: "main", label: "Lucien" };
+    let chips = [];
+    // Not our own origin: this page runs on OpenClaw's sandbox origin.
+    let frameOrigin = "";
+    let notReady = "The call window is not ready yet.";
+    const onState = (state) => {
+        const live = state === "live";
+        ui.status.classList.toggle("live", live);
+        ui.call.classList.toggle("end", state !== "off");
+        ui.call.setAttribute("aria-label", state === "off" ? "Start call" : "End call");
+        for (const chip of chips)
+            chip.disabled = state !== "off";
+        for (const control of [ui.mute, ui.input, ui.send])
+            control.disabled = !live;
+    };
+    const session = new CallSession({
+        clock: browserClock,
+        toFrame: (message) => {
+            if (frameOrigin)
+                ui.frame.contentWindow?.postMessage(message, frameOrigin);
+        },
+        mint: (id) => feature.invoke("start_session", { persona: id }),
+        reply: ({ text, turnId }) => feature.invoke("reply", { text, turnId, persona: persona.id, sessionKey }),
+        steer: (input) => feature.invoke("steer", input),
+        interrupt: (turnId) => feature.invoke("interrupt", { turnId }),
+        record: (record) => {
+            feature.invoke("handover", { ...record, persona: persona.id, sessionKey }).catch((error) => {
+                ui.caption.textContent = `Call record failed: ${String(error)}`;
+            });
+        },
+        onState,
+        onStatus: (text) => { ui.status.textContent = text; },
+        onCaption: (text) => { ui.caption.textContent = text; },
+        log,
+    });
+    const showPersonas = (personas) => {
+        chips = personaChips(personas, (next) => {
+            persona = next;
+            ui.name.textContent = next.label;
+            session.setPersona(next);
+        });
+        ui.men.replaceChildren(...(personas.length > 1 ? chips : []));
+        if (!session.active)
+            chips[0].click();
+    };
+    bindMute(ui.mute, (muted) => session.setMuted(muted));
+    ui.call.onclick = () => {
+        if (session.active)
+            session.end("owner");
+        else if (frameOrigin)
+            session.start();
+        else
+            ui.caption.textContent = notReady;
+    };
+    ui.typer.onsubmit = (event) => {
+        event.preventDefault();
+        const text = ui.input.value.trim();
+        if (!text)
+            return;
+        ui.input.value = "";
+        session.type(text);
+    };
+    const stopPieces = feature.on("reply_chunk", (piece) => session.replyPiece(piece));
+    const onMessage = (event) => {
+        if (event.source !== ui.frame.contentWindow)
+            return;
+        if (event.data?.type === "anam:frame-ready") {
+            if (event.data.version !== VERSION) {
+                log(`call page is version ${event.data.version ?? "unknown"}, the panel is ${VERSION}`);
+                notReady = "The plugin was updated. Reload this page with Ctrl+Shift+R.";
+                ui.caption.textContent = notReady;
+                return;
+            }
+            frameOrigin = event.origin;
+            session.frameReady();
+        }
+        else if (frameOrigin && event.origin === frameOrigin) {
+            session.frameMessage(event.data);
+        }
+    };
+    window.addEventListener("message", onMessage);
+    onState("off");
+    container.append(ui.stage);
+    feature.invoke("personas", {}).then(({ personas }) => showPersonas(personas.length ? personas : [persona]), (error) => {
+        log(`personas failed: ${String(error)}`);
+        showPersonas([persona]);
+    });
+    return {
+        dispose: () => {
+            session.end("panel closed");
+            window.removeEventListener("message", onMessage);
+            if (typeof stopPieces === "function")
+                stopPieces();
+            ui.stage.remove();
+        },
+    };
+}
+export default defineControlUiPlugin({
+    id: contract.pluginId,
+    activate(host) {
+        host.ui.registerNavigation({ id: "avatar", label: "Anam Avatar", page: { id: "avatar" }, icon: "video" });
+        host.ui.registerPage({ id: "avatar", label: "Anam Avatar", mount: (container, context) => mountCall(container, context.host) });
+        host.ui.registerPanel({
+            id: "call",
+            label: "Anam Avatar",
+            icon: "video",
+            mount: (container, context) => mountCall(container, context.host, context.props.sessionKey),
+        });
+        host.ui.registerAction({
+            id: "open-call",
+            label: "Video call",
+            icon: "video",
+            placement: "header",
+            run({ sessionKey, agentId }) {
+                host.ui.openPanel("call", { sessionKey, agentId });
+            },
+        });
+    },
+});
