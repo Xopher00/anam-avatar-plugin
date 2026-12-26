@@ -8,14 +8,17 @@ on:
 permissions:
   contents: read
 
+# One run at a time per branch, so an older build never lands on `release` after a newer one.
+concurrency: ${{ github.ref }}
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
           cache: npm
       - name: Test, build and pack
         run: |
@@ -25,7 +28,7 @@ jobs:
           npm pack
           mv ./*.tgz package.tgz
           sha256sum package.tgz | cut -d' ' -f1 > package.tgz.sha256
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.event_name == 'push'
         with:
           name: package
@@ -34,10 +37,10 @@ jobs:
   browser:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 24.22.1
+          node-version: 24.24.0
           cache: npm
       - name: Connect a call in Chromium and Firefox
         run: |
@@ -52,21 +55,21 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: package
-      - name: Publish release for this commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+      - uses: actions/checkout@v7
+        with:
+          ref: release
+          path: release
+      - name: Push the package to the branch OpenClaw installs from
+        working-directory: release
         run: |
-          tag="build-${GITHUB_SHA}"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "release $tag already exists; leaving it untouched"
-            exit 0
-          fi
-          gh release create "$tag" package.tgz package.tgz.sha256 \
-            --target "$GITHUB_SHA" \
-            --prerelease \
-            --title "$tag" \
-            --notes "Prebuilt plugin package for ${GITHUB_SHA}."
+          git rm -rq .
+          tar -xzf ../package.tgz --strip-components=1
+          git add -A
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qm "Build $(jq -r .version package.json)"
+          git push origin release

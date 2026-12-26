@@ -4,15 +4,28 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { getToolPluginMetadata } from "openclaw/plugin-sdk/tool-plugin";
+import { Type, type Static } from "typebox";
 import { createAgentTurns, sessionKeyOf } from "./agent-turns.js";
 import { formatDuration } from "./call-logic.js";
 import { contract } from "./contract.js";
 import { VERSION } from "./version.js";
 
 /** `id` names the face and voice at the supply, `agentId` the OpenClaw agent that answers. */
-interface Persona { id: string; label: string; agentId: string }
-interface PluginConfig { supplyUrl?: string; personas?: Persona[] }
-const DEFAULT_PERSONAS: Persona[] = [{ id: "main", label: "main", agentId: "main" }];
+const Persona = Type.Object(
+  { id: Type.String(), label: Type.String(), agentId: Type.String() },
+  { additionalProperties: false },
+);
+const PluginConfig = Type.Object(
+  { supplyUrl: Type.Optional(Type.String({ format: "uri" })), personas: Type.Optional(Type.Array(Persona)) },
+  { additionalProperties: false },
+);
+type Persona = Static<typeof Persona>;
+type PluginConfig = Static<typeof PluginConfig>;
+// One persona until a man actually has his own agent and face:
+// placeholder picker entries that all answer as main are worse
+// than no picker.
+const DEFAULT_PERSONAS: Persona[] = [{ id: "main", label: "Lucien", agentId: "main" }];
 
 const CALL_HTML = `<!doctype html>
 <html><head><meta charset="utf-8"><title>Anam call</title></head>
@@ -39,14 +52,19 @@ interface CallRecord {
   durationSec?: number;
   reason?: string;
   anamSessionIds?: string[];
+  replyMs?: number[];
 }
 
 // What was said is not repeated here: every voice turn is already in the chat.
 function recordText(label: string, input: CallRecord): string {
   if (input.kind === "start") return `Video call with ${label} started.`;
   const ids = input.anamSessionIds ?? [];
+  const replies = (input.replyMs ?? []).map((ms) => `${(ms / 1000).toFixed(1)}s`);
   return `Video call with ${label} ended after ${formatDuration(input.durationSec ?? 0)} (${input.reason ?? "unknown"}).` +
-    (ids.length ? ` Anam session${ids.length > 1 ? "s" : ""}: ${ids.join(", ")}.` : "");
+    (ids.length ? ` Anam session${ids.length > 1 ? "s" : ""}: ${ids.join(", ")}.` : "") +
+    // Timings ride the handover record that already lands in the
+    // chat, so nobody has to eyeball the status line mid-call.
+    (replies.length ? ` Reply times, speech end to first audio sent: ${replies.join(", ")}.` : "");
 }
 
 async function appendToChat(api: OpenClawPluginApi, agentId: string, sessionKey: string, text: string) {
@@ -65,8 +83,12 @@ async function appendToChat(api: OpenClawPluginApi, agentId: string, sessionKey:
     console.warn(`anam-avatar: the chat shows the call record after a reload: ${String(error)}`));
 }
 
-// https.request, not fetch: fetch inside the gateway never completed
-// this call although supply answered in about 1 s.
+// https.request, not fetch. Measured 2026-12-21: supply answered
+// POST /tala-session 200 in about 1 s on every attempt and Node
+// fetch in the Sprite was healthy, but fetch inside the gateway
+// process never completed receiving the response (30 s timeout).
+// Cause inside the gateway is unproven; https.request completes.
+// Do not swap back without a live call proving fetch completes.
 function postJson(url: string, headers: Record<string, string>, body: unknown): Promise<{ status: number; text: string }> {
   const payload = JSON.stringify(body);
   return new Promise((resolve, reject) => {
@@ -118,7 +140,7 @@ function registerCallPage(api: OpenClawPluginApi) {
   });
 }
 
-export default defineFeaturePlugin({
+const plugin = defineFeaturePlugin({
   contract,
   name: "Anam Avatar",
   description: "Anam face layer for OpenClaw, client-side brain.",
@@ -155,3 +177,9 @@ export default defineFeaturePlugin({
     };
   },
 });
+
+// Workaround: defineFeaturePlugin has no settings option and declares none.
+const metadata = getToolPluginMetadata(plugin);
+if (metadata) metadata.configSchema = { ...PluginConfig };
+
+export default plugin;

@@ -24,7 +24,36 @@ export function sessionKeyOf(agentId: string, sessionKey?: string): string {
   return key;
 }
 
-export function createAgentTurns(api: OpenClawPluginApi, send: (piece: TurnPiece) => void) {
+type Harness = Pick<
+  typeof import("openclaw/plugin-sdk/agent-harness-runtime"),
+  "queueAgentHarnessMessage" | "abortAgentHarnessRun"
+>;
+
+const QUEUE_ANSWER_TIMEOUT_MS = 5_000;
+
+/**
+ * OpenClaw's `true` only means it will try; the callback has the outcome.
+ * No answer counts as a refusal: words heard twice are better than lost.
+ */
+function queueWords(harness: Harness, sessionId: string, text: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timeout = setTimeout(() => {
+      console.warn("anam-avatar: OpenClaw did not say if it took the new words; they become the next turn");
+      resolve(false);
+    }, QUEUE_ANSWER_TIMEOUT_MS);
+    const answer = (accepted: boolean) => {
+      clearTimeout(timeout);
+      resolve(accepted);
+    };
+    if (!harness.queueAgentHarnessMessage(sessionId, text, { steeringMode: "all", onQueueAccepted: answer })) answer(false);
+  });
+}
+
+export function createAgentTurns(
+  api: OpenClawPluginApi,
+  send: (piece: TurnPiece) => void,
+  loadHarness: () => Promise<Harness> = () => import("openclaw/plugin-sdk/agent-harness-runtime"),
+) {
   const active = new Map<string, ActiveTurn>();
 
   async function run(request: TurnRequest, turn: ActiveTurn): Promise<{ payloads?: Array<{ text?: string }> }> {
@@ -99,10 +128,12 @@ export function createAgentTurns(api: OpenClawPluginApi, send: (piece: TurnPiece
     },
 
     async steer({ turnId, text }: { turnId: string; text: string }): Promise<{ accepted: boolean; part: number }> {
-      const sdk = await import("openclaw/plugin-sdk/agent-harness-runtime");
+      const harness = await loadHarness();
       const turn = active.get(turnId);
       if (!turn?.sessionId || turn.controller.signal.aborted) return { accepted: false, part: turn?.part ?? 0 };
-      if (!sdk.queueAgentHarnessMessage(turn.sessionId, text, { steeringMode: "all" })) return { accepted: false, part: turn.part };
+      const accepted = await queueWords(harness, turn.sessionId, text);
+      // The turn can end while OpenClaw decides.
+      if (!accepted || active.get(turnId) !== turn || turn.controller.signal.aborted) return { accepted: false, part: turn.part };
       turn.steered = true;
       return { accepted: true, part: turn.part + 1 };
     },
@@ -112,8 +143,8 @@ export function createAgentTurns(api: OpenClawPluginApi, send: (piece: TurnPiece
       if (!turn) return { aborted: false };
       turn.controller.abort();
       // OpenClaw can ignore the signal once it has admitted the run.
-      const sdk = await import("openclaw/plugin-sdk/agent-harness-runtime");
-      if (turn.sessionId) sdk.abortAgentHarnessRun(turn.sessionId);
+      const harness = await loadHarness();
+      if (turn.sessionId) harness.abortAgentHarnessRun(turn.sessionId);
       return { aborted: true };
     },
   };

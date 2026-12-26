@@ -68,8 +68,9 @@ they are sent as Cloudflare Access headers.
 Needs Node 24. `npm ci --ignore-scripts`, then `npm test` and
 `npm run build`. `npm run test:browser` connects a call to a fake Anam in
 Chromium and Firefox; run `npx playwright install chromium firefox` once
-before it. A commit on `main` publishes the package as the release
-`build-<commit>` when all tests pass.
+before it. When all tests pass, a commit on `main` pushes the built
+package to the branch `release`. OpenClaw installs and updates from that branch:
+`openclaw plugins install git:github.com/Xopher00/anam-avatar-plugin@release`.
 
 Each release needs a new version, in `package.json` and `src/version.ts`.
 The version is part of the call page's address, so a browser cannot

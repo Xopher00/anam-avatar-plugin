@@ -27,6 +27,7 @@ export interface CallRecord {
   durationSec?: number;
   reason?: string;
   anamSessionIds?: string[];
+  replyMs?: number[];
 }
 
 export interface CallDeps {
@@ -104,7 +105,9 @@ export class CallSession {
   private held = false;
   private awaitingWords = false;
   private speechEndedAt = 0;
+  private lastWordsAt = 0;
   private lastReplyMs = 0;
+  private replyMs: number[] = [];
 
   private anamSessionIds: string[] = [];
 
@@ -138,6 +141,7 @@ export class CallSession {
     this.anamSessionIds = [];
     this.failures = 0;
     this.lastReplyMs = 0;
+    this.replyMs = [];
     this.startedAt = this.deps.clock.now();
     this.setState("connecting");
     this.deps.onStatus("Connecting…");
@@ -166,6 +170,7 @@ export class CallSession {
       durationSec: (this.deps.clock.now() - this.startedAt) / 1000,
       reason: reason.slice(0, 300),
       anamSessionIds: this.anamSessionIds.slice(-32),
+      replyMs: this.replyMs.slice(-64),
     });
   }
 
@@ -285,6 +290,8 @@ export class CallSession {
   }
 
   private words(text: string) {
+    this.idle.reset();
+    this.lastWordsAt = this.deps.clock.now();
     this.deps.onCaption(`You: ${text}`);
     this.awaitingWords = false;
     this.timers.disarm("words");
@@ -397,8 +404,8 @@ export class CallSession {
     this.speaking = turn;
     // Anam reports the end of speech; this estimate covers a lost report.
     const now = this.deps.clock.now();
-    this.speakingUntil = Math.max(now, this.speakingUntil) + text.length * 80;
-    this.timers.arm("voice", this.speakingUntil - now + 5_000, () => this.voiceDone());
+    this.speakingUntil = Math.max(now, this.speakingUntil) + text.length * 65;
+    this.timers.arm("voice", this.speakingUntil - now + 1_500, () => this.voiceDone());
     this.timers.arm("gap", STREAM_GAP_MS, () => {
       this.closeStream();
       this.flush();
@@ -444,7 +451,10 @@ export class CallSession {
       this.awaitingWords = false;
       this.maybeSwitch();
     });
-    this.holdBriefly();
+    // The noise hold only guards words still in flight. When the
+    // transcript already arrived, holding would just delay the reply.
+    if (this.deps.clock.now() - this.lastWordsAt > NOISE_MS) this.holdBriefly();
+    else this.flush();
   }
 
   private holdBriefly() {
@@ -475,6 +485,7 @@ export class CallSession {
   private onTalkSent() {
     if (!this.speechEndedAt) return;
     this.lastReplyMs = this.deps.clock.now() - this.speechEndedAt;
+    this.replyMs.push(this.lastReplyMs);
     this.speechEndedAt = 0;
   }
 

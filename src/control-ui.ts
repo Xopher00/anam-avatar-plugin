@@ -91,7 +91,7 @@ type FeatureHost =Parameters<typeof createFeatureClient>[1];
 function mountCall(container: HTMLElement, host: FeatureHost, sessionKey?: string) {
   const feature = createFeatureClient(contract, host);
   const ui = buildStage();
-  let persona: Persona = { id: "main", label: "main" };
+  let persona: Persona = { id: "main", label: "Lucien" };
   let chips: HTMLButtonElement[] = [];
   // Not our own origin: this page runs on OpenClaw's sandbox origin.
   let frameOrigin = "";
@@ -132,7 +132,7 @@ function mountCall(container: HTMLElement, host: FeatureHost, sessionKey?: strin
       ui.name.textContent = next.label;
       session.setPersona(next);
     });
-    ui.men.replaceChildren(...chips);
+    ui.men.replaceChildren(...(personas.length > 1 ? chips : []));
     if (!session.active) chips[0].click();
   };
 
