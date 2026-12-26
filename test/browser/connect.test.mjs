@@ -121,7 +121,7 @@ for (const [name, [engine, options]] of Object.entries(BROWSERS)) {
   test(`${name}: a call connects`, { timeout: 45_000 }, async () => {
     const { browser, page } = await openPanel(engine, options, files.callPage);
     try {
-      await page.waitForFunction(() => document.querySelector('[aria-pressed="true"]'));
+      await page.waitForFunction(() => document.querySelector(".anam-name")?.textContent === "main");
       await page.waitForTimeout(500);
       await page.click(".anam-call");
       await page.locator(".anam-status", { hasText: /^Live/ }).waitFor({ timeout: 15_000 });

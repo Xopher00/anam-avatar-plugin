@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { Value } from "typebox/value";
 import { CallSession } from "../dist/call-session.js";
+import { contract } from "../dist/contract.js";
 import { SpeechFilter, ReplyText } from "../dist/call-logic.js";
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -285,6 +287,7 @@ test("Anam closing first reconnects; two failures in a row end the call", async 
   assert.equal(h.starts().length, 3);
   assert.equal(h.mints(), 3);
   assert.equal(h.records.at(-1).kind, "end");
+  assert.ok(Value.Check(contract.operations.handover.input, h.records.at(-1)));
 });
 
 test("sessions that become ready and die at once do not use up tokens", async () => {

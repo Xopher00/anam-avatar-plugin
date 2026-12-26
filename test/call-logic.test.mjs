@@ -9,7 +9,7 @@ test("the call page's version is the package's", () => {
 });
 
 const EVENTS = Object.fromEntries([
-  "MESSAGE_HISTORY_UPDATED", "SESSION_READY", "CONNECTION_CLOSED", "USER_SPEECH_STARTED",
+  "MESSAGE_HISTORY_UPDATED", "MESSAGE_STREAM_EVENT_RECEIVED", "SESSION_READY", "CONNECTION_CLOSED", "USER_SPEECH_STARTED",
   "USER_SPEECH_ENDED", "TALK_STREAM_INTERRUPTED", "MESSAGE_DELIVERY_FAILED",
 ].map((name) => [name, name]));
 
@@ -102,7 +102,41 @@ test("each user message is reported once", async () => {
   const history = [{ id: "u1", role: "user", content: "hi" }];
   clients[0].emit("MESSAGE_HISTORY_UPDATED", history);
   clients[0].emit("MESSAGE_HISTORY_UPDATED", history);
-  assert.deepEqual(posted.filter((m) => m.type === "anam:user").map((m) => m.text), ["hi"]);
+  // A persona message after the user's in the same update must not
+  // swallow the user's turn.
+  clients[0].emit("MESSAGE_HISTORY_UPDATED", [
+    ...history,
+    { id: "u2", role: "user", content: "again" },
+    { id: "p1", role: "persona", content: "hello" },
+  ]);
+  assert.deepEqual(posted.filter((m) => m.type === "anam:user").map((m) => m.text), ["hi", "again"]);
+});
+
+test("a finished utterance forwards from the stream, history dedupes", async () => {
+  const { posted, clients, frame } = rig();
+  await frame.handle({ type: "anam:start", token: "t1", session: 1 });
+  clients[0].emit("MESSAGE_STREAM_EVENT_RECEIVED",
+    { id: "user::1", utteranceId: "u1", role: "user", content: "hel", endOfSpeech: false });
+  clients[0].emit("MESSAGE_STREAM_EVENT_RECEIVED",
+    { id: "user::1", utteranceId: "u1", role: "user", content: "lo", endOfSpeech: true });
+  clients[0].emit("MESSAGE_HISTORY_UPDATED", [
+    { id: "user::1", role: "user", content: "hel" },
+    { id: "user::1", role: "user", content: "lo" },
+  ]);
+  assert.deepEqual(posted.filter((m) => m.type === "anam:user").map((m) => m.text), ["hello"]);
+});
+
+test("the same words said twice are two turns", async () => {
+  const { posted, clients, frame } = rig();
+  await frame.handle({ type: "anam:start", token: "t1", session: 1 });
+  const history = [];
+  for (const id of ["user::1", "user::2"]) {
+    const message = { id, role: "user", content: "yes" };
+    clients[0].emit("MESSAGE_STREAM_EVENT_RECEIVED", { ...message, endOfSpeech: true });
+    history.push(message);
+    clients[0].emit("MESSAGE_HISTORY_UPDATED", history);
+  }
+  assert.deepEqual(posted.filter((m) => m.type === "anam:user").map((m) => m.text), ["yes", "yes"]);
 });
 
 test("session-changed errors recognised for the one retry", () => {

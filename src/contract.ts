@@ -68,6 +68,7 @@ export const contract = defineFeatureContract({
           durationSec: Type.Optional(Type.Number({ minimum: 0 })),
           reason: Type.Optional(Type.String({ maxLength: 300 })),
           anamSessionIds: Type.Optional(Type.Array(Type.String({ maxLength: 128 }), { maxItems: 32 })),
+          replyMs: Type.Optional(Type.Array(Type.Number({ minimum: 0 }), { maxItems: 64 })),
         },
         { additionalProperties: false },
       ),

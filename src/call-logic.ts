@@ -10,6 +10,8 @@ const ACTIVITY_TYPES = new Set([
   "anam:speech-ended",
   "anam:talk-sent",
   "anam:interrupted",
+  "anam:user",
+  "anam:history",
 ]);
 export function isSpeechActivity(type: unknown): boolean {
   return typeof type === "string" && ACTIVITY_TYPES.has(type);
@@ -61,8 +63,11 @@ export class ReplyText {
 
 const MAX_HELD_WORD = 40;
 
-// [[directive]] tags and voice ids are settings, not words, and can
-// arrive split, so an unfinished word or tag waits for the next piece.
+// OpenClaw reply text can carry [[tts:...]] directives and bare
+// voice ids (en-US-MichelleNeural was spoken aloud on 2026-12-22);
+// they are settings, not words. They can arrive split across
+// pieces, so an unfinished word or tag waits for the next piece.
+// This filter is the boundary that keeps them out of Anam's voice.
 export class SpeechFilter {
   private held = "";
 
@@ -71,7 +76,9 @@ export class SpeechFilter {
     const tag = this.held.replace(/\[\[[^\]]*\]\]/g, (m) => " ".repeat(m.length)).indexOf("[[");
     let cut = tag === -1 ? this.held.length : tag;
     const word = /\S+$/.exec(this.held.slice(0, cut));
-    if (word && word[0].length <= MAX_HELD_WORD) cut = word.index;
+    // A word closed by sentence punctuation cannot grow into a voice
+    // id or tag, so it need not wait for the next piece.
+    if (word && word[0].length <= MAX_HELD_WORD && !/[.!?…]["'”’)]?$/.test(word[0])) cut = word.index;
     const out = this.held.slice(0, cut);
     this.held = this.held.slice(cut);
     return speechText(out);
@@ -165,6 +172,7 @@ export interface AnamClientLike {
 
 export interface FrameEvents {
   MESSAGE_HISTORY_UPDATED: string;
+  MESSAGE_STREAM_EVENT_RECEIVED: string;
   SESSION_READY: string;
   CONNECTION_CLOSED: string;
   USER_SPEECH_STARTED: string;
@@ -183,7 +191,13 @@ export interface FrameCommand {
 }
 
 type Post = (message: Record<string, unknown>) => void;
-interface HistoryMessage { id?: string; role: string; content: string }
+interface HistoryMessage { id: string; role: string; content: string }
+interface StreamEvent extends HistoryMessage { endOfSpeech: boolean }
+
+/** A piece is either the next part of the text or the whole text so far. */
+function joinPiece(before = "", piece = ""): string {
+  return piece.startsWith(before) ? piece : before + piece;
+}
 
 function errorText(error: unknown): string {
   const e = error as { message?: string; cause?: unknown; details?: { cause?: unknown } };
@@ -227,7 +241,14 @@ export function createFrameController(deps: {
   }
 
   function subscribe(target: AnamClientLike, post: Post) {
-    const seenUser = new Set<string>();
+    // Keyed by message id, never by text: people repeat themselves.
+    const forwarded = new Set<string>();
+    const partialUser = new Map<string, string>();
+    const forwardUser = (id: string, text: string) => {
+      if (forwarded.has(id)) return;
+      forwarded.add(id);
+      post({ type: "anam:user", text });
+    };
     const listen = (event: string, cb: (...args: never[]) => void) => {
       listeners.push([event, cb]);
       target.addListener(event, cb);
@@ -236,11 +257,23 @@ export function createFrameController(deps: {
     listen(ev.MESSAGE_HISTORY_UPDATED, (messages: HistoryMessage[]) => {
       const last = messages[messages.length - 1];
       post({ type: "anam:history", lastRole: last?.role });
-      if (last?.role !== "user") return;
-      const key = last.id ?? `${messages.length}:${last.content}`;
-      if (seenUser.has(key)) return;
-      seenUser.add(key);
-      post({ type: "anam:user", text: last.content });
+      // Every unseen user message, not only a trailing one: a persona
+      // message in the same update must not swallow the user's turn.
+      // The SDK lists each piece of a user message under the same id.
+      const texts = new Map<string, string>();
+      for (const { id, role, content } of messages) {
+        if (role === "user") texts.set(id, joinPiece(texts.get(id), content));
+      }
+      for (const [id, text] of texts) forwardUser(id, text);
+    });
+    // The SDK emits this before the history update for the same message.
+    listen(ev.MESSAGE_STREAM_EVENT_RECEIVED, ({ id, role, content, endOfSpeech }: StreamEvent) => {
+      if (role !== "user") return;
+      const text = joinPiece(partialUser.get(id), content);
+      partialUser.set(id, text);
+      if (!endOfSpeech) return;
+      partialUser.delete(id);
+      if (text) forwardUser(id, text);
     });
     listen(ev.SESSION_READY, (sessionId: string) => post({ type: "anam:connected", sessionId }));
     listen(ev.CONNECTION_CLOSED, (reason: string, details?: string) => post({ type: "anam:ended", reason, details }));
