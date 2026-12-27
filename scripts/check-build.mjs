@@ -2,9 +2,8 @@ import { existsSync, readFileSync } from "node:fs";
 
 const manifest = JSON.parse(readFileSync("openclaw.plugin.json", "utf8"));
 
-const absent = ["supplyUrl", "personas"].filter((name) => !manifest.configSchema?.properties?.[name]);
-if (absent.length) {
-  console.error(`the gateway would refuse its settings, not in the manifest: ${absent.join(", ")}`);
+if (!manifest.configSchema?.properties?.supplyUrl) {
+  console.error("the gateway would refuse its settings, not in the manifest: supplyUrl");
   process.exit(1);
 }
 

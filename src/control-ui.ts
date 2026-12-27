@@ -2,6 +2,9 @@ import { defineControlUiPlugin, type ControlUiHost } from "openclaw/plugin-sdk/c
 import { createFeatureClient } from "openclaw/plugin-sdk/feature-contract";
 import { contract } from "./contract.js";
 import { CallSession, type CallState, type ChatEvent, type Clock, type FrameMessage, type Persona } from "./call-session.js";
+import { button, element } from "./dom.js";
+import { createPersonaPicker, type PersonaRecord } from "./persona-ui.js";
+import { SAVE_PERSONA } from "./personas.js";
 import { VERSION } from "./version.js";
 import "./control-ui.css";
 
@@ -18,20 +21,6 @@ const FACE_NOTES: Record<string, string> = {
 };
 
 const log = (text: string) => console.warn(`anam-avatar: ${text}`);
-
-function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text = ""): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  node.className = className;
-  node.textContent = text;
-  return node;
-}
-
-function button(className: string, text: string, label = text): HTMLButtonElement {
-  const node = element("button", className, text);
-  node.type = "button";
-  node.setAttribute("aria-label", label);
-  return node;
-}
 
 function buildStage() {
   const stage = element("section", "anam-stage");
@@ -66,18 +55,6 @@ function buildStage() {
   bottom.append(face, caption, personas, controls, typer);
   stage.append(frame, topbar, bottom);
   return { stage, frame, name, status, face, caption, personas, mute, call, typer, input, send };
-}
-
-function personaChips(personas: Persona[], choose: (persona: Persona) => void): HTMLButtonElement[] {
-  const chips = personas.map((persona) => {
-    const chip = button("", persona.label);
-    chip.onclick = () => {
-      for (const other of chips) other.setAttribute("aria-pressed", String(other === chip));
-      choose(persona);
-    };
-    return chip;
-  });
-  return chips;
 }
 
 function bindMute(mute: HTMLButtonElement, setMuted: (muted: boolean) => void) {
@@ -158,19 +135,23 @@ let callRequested = false;
 function mountCall(container: HTMLElement, host: ControlUiHost, chatKey: string | undefined, startAtOnce: boolean) {
   const feature = createFeatureClient(contract, host);
   const ui = buildStage();
-  let persona: Persona = { id: "main", label: "Lucien", agentId: "main" };
-  // The sidebar page belongs to no chat.
-  const sessionKeyOf = () => chatKey ?? `agent:${persona.agentId}:main`;
+  let persona: Persona | undefined;
+  const chatAgent = /^agent:([^:]+):/.exec(chatKey ?? "")?.[1];
+  // The persona's agent answers, so a chat of another agent cannot carry the call.
+  const sessionKeyOf = () => {
+    const agentId = persona?.agentId ?? "main";
+    return chatKey && chatAgent === agentId ? chatKey : `agent:${agentId}:main`;
+  };
   const chat = linkChat(host, sessionKeyOf, (event) => session.chatEvent(event));
-  let chips: HTMLButtonElement[] = [];
   let notReady = "The call window is not ready yet.";
+  let noPersona = "The personas are still loading.";
 
   const onState = (state: CallState) => {
     const live = state === "live";
     ui.status.classList.toggle("live", live);
     ui.call.classList.toggle("end", state !== "off");
     ui.call.setAttribute("aria-label", state === "off" ? "Start call" : "End call");
-    for (const chip of chips) chip.disabled = state !== "off";
+    picker.setInCall(state !== "off");
     for (const control of [ui.mute, ui.input, ui.send]) control.disabled = !live;
   };
 
@@ -184,7 +165,7 @@ function mountCall(container: HTMLElement, host: ControlUiHost, chatKey: string 
     send: chat.send,
     stopAgent: chat.stop,
     record: (record) => {
-      feature.invoke("handover", { ...record, label: persona.label, sessionKey: sessionKeyOf() }).catch((error) => {
+      feature.invoke("handover", { ...record, label: persona?.label ?? "the avatar", sessionKey: sessionKeyOf() }).catch((error) => {
         ui.caption.textContent = `Call record failed: ${String(error)}`;
       });
     },
@@ -195,20 +176,39 @@ function mountCall(container: HTMLElement, host: ControlUiHost, chatKey: string 
     log,
   });
 
-  const showPersonas = (personas: Persona[]) => {
-    chips = personaChips(personas, (next) => {
+  const picker = createPersonaPicker({
+    row: ui.personas,
+    stage: ui.stage,
+    api: {
+      list: () => feature.invoke("personas", {}),
+      save: (input) => host.request<PersonaRecord>(SAVE_PERSONA, { ...input }),
+      voices: async (search) => (await feature.invoke("voices", { search })).voices,
+      agentIds: async () => {
+        if (!host.agents.rows.length) await host.agents.refresh();
+        return host.agents.rows.map(({ id }) => id);
+      },
+    },
+    chatAgent: chatAgent ?? "main",
+    onChoose: (next) => {
       persona = next;
       ui.name.textContent = next.label;
+      ui.caption.textContent = chatAgent && chatAgent !== next.agentId
+        ? `${next.label} is answered by the agent "${next.agentId}". This call goes to that agent's own chat.` : "";
       session.setPersona(next);
-    });
-    ui.personas.replaceChildren(...(personas.length > 1 ? chips : []));
-    if (!session.active) chips[0].click();
-    startIfRequested();
-  };
+      startIfRequested();
+    },
+    onUnusable: (why) => {
+      persona = undefined;
+      startAtOnce = false;
+      ui.name.textContent = "";
+      ui.face.textContent = "";
+      ui.caption.textContent = noPersona = why;
+    },
+  });
 
-  // Needs both the persona list and the call page, in either order.
+  // Needs both a persona and the call page, in either order.
   const startIfRequested = () => {
-    if (!startAtOnce || !chips.length || !frame.ready) return;
+    if (!startAtOnce || !persona || !frame.ready) return;
     startAtOnce = false;
     session.start();
   };
@@ -216,6 +216,7 @@ function mountCall(container: HTMLElement, host: ControlUiHost, chatKey: string 
   bindMute(ui.mute, (muted) => session.setMuted(muted));
   ui.call.onclick = () => {
     if (session.active) session.end("owner");
+    else if (!persona) ui.caption.textContent = noPersona;
     else if (frame.ready) session.start();
     else ui.caption.textContent = notReady;
   };
@@ -235,13 +236,7 @@ function mountCall(container: HTMLElement, host: ControlUiHost, chatKey: string 
 
   onState("off");
   container.append(ui.stage);
-  feature.invoke("personas", {}).then(
-    ({ personas }) => showPersonas(personas.length ? personas : [persona]),
-    (error) => {
-      log(`personas failed: ${String(error)}`);
-      showPersonas([persona]);
-    },
-  );
+  picker.start();
 
   return {
     dispose: () => {
