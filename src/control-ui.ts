@@ -12,6 +12,12 @@ const browserClock: Clock = {
   clear: (handle) => clearTimeout(handle as never),
 };
 
+const FACE_NOTES: Record<string, string> = {
+  seeding: "Stock face: this persona's own face is still being made.",
+  failed: "Stock face: this persona's own face could not be made.",
+  stock: "Stock face: no face of its own has been made for this persona yet.",
+};
+
 const log = (text: string) => console.warn(`anam-avatar: ${text}`);
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text = ""): HTMLElementTagNameMap[K] {
@@ -43,7 +49,8 @@ function buildStage() {
 
   const caption = element("div", "anam-caption");
   caption.setAttribute("aria-live", "polite");
-  const men = element("div", "anam-men");
+  const face = element("div", "anam-face");
+  const personas = element("div", "anam-personas");
   const controls = element("div", "anam-controls");
   const mute = button("anam-round", "🎙", "Mute microphone");
   const call = button("anam-call", "📞", "Start call");
@@ -57,9 +64,9 @@ function buildStage() {
   typer.append(input, send);
 
   const bottom = element("div", "anam-bottom");
-  bottom.append(caption, men, controls, typer);
+  bottom.append(face, caption, personas, controls, typer);
   stage.append(frame, topbar, bottom);
-  return { stage, frame, name, status, caption, men, mute, call, typer, input, send };
+  return { stage, frame, name, status, face, caption, personas, mute, call, typer, input, send };
 }
 
 function personaChips(personas: Persona[], choose: (persona: Persona) => void): HTMLButtonElement[] {
@@ -164,6 +171,7 @@ function mountCall(container: HTMLElement, host: FeatureHost, sessionKey: string
     onState,
     onStatus: (text) => { ui.status.textContent = text; },
     onCaption: (text) => { ui.caption.textContent = text; },
+    onFace: (state = "ready") => { ui.face.textContent = FACE_NOTES[state] ?? ""; },
     log,
   });
 
@@ -173,7 +181,7 @@ function mountCall(container: HTMLElement, host: FeatureHost, sessionKey: string
       ui.name.textContent = next.label;
       session.setPersona(next);
     });
-    ui.men.replaceChildren(...(personas.length > 1 ? chips : []));
+    ui.personas.replaceChildren(...(personas.length > 1 ? chips : []));
     if (!session.active) chips[0].click();
     startIfRequested();
   };
