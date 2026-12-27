@@ -191,16 +191,30 @@ function mountCall(container: HTMLElement, host: FeatureHost, sessionKey?: strin
   };
 }
 
+// A mount that throws must say so in the tab, not leave it empty:
+// the owner may be on a phone with no console to read.
+function mount(container: HTMLElement, context: { host: FeatureHost; reportError?: (error: unknown) => void }, sessionKey?: string) {
+  try {
+    return mountCall(container, context.host, sessionKey);
+  } catch (error) {
+    log(`the call screen could not start: ${String(error)}`);
+    const note = element("div", "anam-caption", `The call screen could not start: ${error instanceof Error ? error.message : String(error)}`);
+    container.replaceChildren(note);
+    context.reportError?.(error);
+    return { dispose: () => note.remove() };
+  }
+}
+
 export default defineControlUiPlugin({
   id: contract.pluginId,
   activate(host) {
     host.ui.registerNavigation({ id: "avatar", label: "Anam Avatar", page: { id: "avatar" }, icon: "video" });
-    host.ui.registerPage({ id: "avatar", label: "Anam Avatar", mount: (container, context) => mountCall(container, context.host) });
+    host.ui.registerPage({ id: "avatar", label: "Anam Avatar", mount: (container, context) => mount(container, context) });
     host.ui.registerPanel({
       id: "call",
       label: "Anam Avatar",
       icon: "video",
-      mount: (container, context) => mountCall(container, context.host, context.props.sessionKey),
+      mount: (container, context) => mount(container, context, context.props.sessionKey),
     });
     host.ui.registerAction({
       id: "open-call",
