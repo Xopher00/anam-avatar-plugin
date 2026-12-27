@@ -209,12 +209,12 @@ export default defineControlUiPlugin({
   id: contract.pluginId,
   activate(host) {
     host.ui.registerNavigation({ id: "avatar", label: "Anam Avatar", page: { id: "avatar" }, icon: "video" });
-    host.ui.registerPage({ id: "avatar", label: "Anam Avatar", mount: (container, context) => mount(container, context, context.props.sessionKey) });
+    host.ui.registerPage({ id: "avatar", label: "Anam Avatar", mount: (container, context) => mount(container, context, context.props?.sessionKey) });
     host.ui.registerPanel({
       id: "call",
       label: "Anam Avatar",
       icon: "video",
-      mount: (container, context) => mount(container, context, context.props.sessionKey),
+      mount: (container, context) => mount(container, context, context.props?.sessionKey),
     });
     host.ui.registerAction({
       id: "open-call",
