@@ -175,8 +175,8 @@ const plugin = defineFeaturePlugin({
                     voices: voices.map(({ id, displayName, sampleUrl }) => ({ id, name: displayName ?? id, ...(sampleUrl ? { sampleUrl } : {}) })),
                 };
             },
-            async start_session({ persona }) {
-                const answer = await askSupply("POST", "/session", { persona });
+            async start_session(input) {
+                const answer = await askSupply("POST", "/session", input);
                 const { sessionToken, idleVideoUrl, faceState } = answer;
                 return { sessionToken, ...(idleVideoUrl ? { idleVideoUrl } : {}), ...(faceState ? { faceState } : {}) };
             },

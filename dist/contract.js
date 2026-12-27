@@ -21,7 +21,10 @@ export const contract = defineFeatureContract({
         start_session: {
             kind: "action",
             description: "Mint an Anam session token from the supply side.",
-            input: Type.Object({ persona: Type.String({ minLength: 1, maxLength: 128 }) }, { additionalProperties: false }),
+            input: Type.Object({
+                persona: Type.String({ minLength: 1, maxLength: 128 }),
+                orientation: Type.Union([Type.Literal("portrait"), Type.Literal("landscape")]),
+            }, { additionalProperties: false }),
             output: Type.Object({
                 sessionToken: Type.String(),
                 idleVideoUrl: Type.Optional(Type.String()),

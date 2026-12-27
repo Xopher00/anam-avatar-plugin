@@ -6508,7 +6508,7 @@
   }
 
   // src/version.ts
-  var VERSION = "0.5.0-e336c83";
+  var VERSION = "0.5.1-2c2c0fd";
 
   // src/call-frame.ts
   var COVER = "position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .2s;pointer-events:none";
@@ -6530,7 +6530,16 @@
   errorNote.style.cssText = "position:absolute;inset:0;display:grid;place-items:center;color:#f5f5f7;font:16px system-ui;text-align:center;padding:24px";
   document.documentElement.style.height = "100%";
   document.body.style.cssText = "margin:0;height:100%;background:#101014;overflow:hidden";
-  document.body.append(video, lastPicture, idleLoop, errorNote);
+  var picture = document.createElement("div");
+  picture.append(video, lastPicture, idleLoop);
+  document.body.append(picture, errorNote);
+  function shapePicture(ratio) {
+    picture.style.cssText = `position:absolute;inset:0;margin:auto;overflow:hidden;width:min(100vw, ${100 * ratio}vh);aspect-ratio:${ratio}`;
+  }
+  shapePicture(innerHeight > innerWidth ? 2 / 3 : 3 / 2);
+  video.addEventListener("resize", () => {
+    if (video.videoWidth) shapePicture(video.videoWidth / video.videoHeight);
+  });
   var sessionOnScreen = false;
   function playLoop() {
     if (sessionOnScreen || idleLoop.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
