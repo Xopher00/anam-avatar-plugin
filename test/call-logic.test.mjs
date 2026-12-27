@@ -13,7 +13,7 @@ const EVENTS = Object.fromEntries([
   "USER_SPEECH_ENDED", "TALK_STREAM_INTERRUPTED", "MESSAGE_DELIVERY_FAILED",
 ].map((name) => [name, name]));
 
-function rig() {
+function rig({ streaming } = {}) {
   const log = [];
   const posted = [];
   const clients = [];
@@ -27,7 +27,10 @@ function rig() {
       streams,
       addListener: (event, cb) => listeners.set(event, cb),
       removeListener: (event, cb) => { if (listeners.get(event) === cb) listeners.delete(event); },
-      async streamToVideoElement() { log.push(`${name}:stream`); },
+      async streamToVideoElement() {
+        log.push(`${name}:stream`);
+        await streaming;
+      },
       async stopStreaming() { log.push(`${name}:stop`); },
       createTalkMessageStream() {
         const stream = {
@@ -69,6 +72,20 @@ test("stopping during a switch leaves no session running", async () => {
     frame.handle({ type: "anam:stop" }),
   ]);
   assert.equal(clients.length, 1);
+});
+
+test("a client whose start was overtaken is stopped and says nothing", async () => {
+  let connected;
+  const { log, posted, clients, frame } = rig({ streaming: new Promise((resolve) => { connected = resolve; }) });
+  const starting = frame.handle({ type: "anam:start", token: "t1", session: 1 });
+  await new Promise((resolve) => setImmediate(resolve));
+  await frame.handle({ type: "anam:stop" });
+  const before = log.length;
+  connected();
+  await starting;
+  assert.deepEqual(log.slice(before), ["client1:stop"]);
+  clients[0].emit("SESSION_READY", "s1");
+  assert.deepEqual(posted, []);
 });
 
 test("a muted call is muted before it streams", async () => {
