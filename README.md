@@ -8,6 +8,9 @@ thinking. Each thing you say runs in the chat you opened the call from.
 From the sidebar page it runs in the agent's main session
 (`agent:<agentId>:main`).
 
+**Video call** in a chat's header opens the call page and starts the
+call. The sidebar page and the side panel wait for the green button.
+
 ## How a call behaves
 
 **Replies.** The agent's text goes to Anam as it is written, so speech
