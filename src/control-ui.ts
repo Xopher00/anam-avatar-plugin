@@ -37,7 +37,7 @@ function buildStage() {
 
   const topbar = element("div", "anam-topbar");
   const name = element("div", "anam-name", "main");
-  const status = element("output", "anam-status", "Not in a call");
+  const status = element("output", "anam-status", `Not in a call · ${VERSION}`);
   status.setAttribute("aria-live", "polite");
   topbar.append(name, status);
 
