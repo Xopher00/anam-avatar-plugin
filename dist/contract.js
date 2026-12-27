@@ -1,5 +1,18 @@
 import { Type } from "typebox";
 import { defineFeatureContract } from "openclaw/plugin-sdk/feature-contract";
+const PersonaRecord = Type.Object({
+    id: Type.String(),
+    label: Type.String(),
+    agentId: Type.String(),
+    voiceId: Type.Optional(Type.String()),
+    presetStyle: Type.Optional(Type.String()),
+    directorNotes: Type.Optional(Type.String()),
+    idleNotes: Type.Optional(Type.String()),
+    expressivity: Type.Optional(Type.Number()),
+    enabled: Type.Boolean(),
+    locked: Type.Boolean(),
+    faceState: Type.Optional(Type.String()),
+});
 // Words and answers are not here: the call page uses OpenClaw's own chat
 // for them, so text, voice and face are one conversation.
 export const contract = defineFeatureContract({
@@ -8,7 +21,7 @@ export const contract = defineFeatureContract({
         start_session: {
             kind: "action",
             description: "Mint an Anam session token from the supply side.",
-            input: Type.Object({ persona: Type.Optional(Type.String({ maxLength: 128 })) }, { additionalProperties: false }),
+            input: Type.Object({ persona: Type.String({ minLength: 1, maxLength: 128 }) }, { additionalProperties: false }),
             output: Type.Object({
                 sessionToken: Type.String(),
                 idleVideoUrl: Type.Optional(Type.String()),
@@ -36,10 +49,16 @@ export const contract = defineFeatureContract({
         },
         personas: {
             kind: "query",
-            description: "Configured personas: display label, supply persona id and the agent that answers.",
+            description: "The persona records in the supply's database.",
             input: Type.Object({}, { additionalProperties: false }),
+            output: Type.Object({ personas: Type.Array(PersonaRecord) }),
+        },
+        voices: {
+            kind: "query",
+            description: "Search Anam's voices through the supply.",
+            input: Type.Object({ search: Type.String({ maxLength: 200 }) }, { additionalProperties: false }),
             output: Type.Object({
-                personas: Type.Array(Type.Object({ id: Type.String(), label: Type.String(), agentId: Type.String() })),
+                voices: Type.Array(Type.Object({ id: Type.String(), name: Type.String(), sampleUrl: Type.Optional(Type.String()) })),
             }),
         },
     },

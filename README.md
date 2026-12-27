@@ -9,7 +9,25 @@ From the sidebar page it runs in the agent's main session
 (`agent:<agentId>:main`).
 
 **Video call** in a chat's header opens the call page and starts the
-call. The sidebar page and the side panel wait for the green button.
+call with the persona you chose last. The sidebar page and the side panel
+wait for the green button.
+
+## Personas
+
+A persona is a face, a voice and a manner. The records are in the
+supply's database. The call screen lists the enabled ones: press a name
+to choose it, ⚙ to change it, ＋ to make a new one. These buttons are off
+during a call.
+
+- **Agent.** Each persona names the OpenClaw agent that answers. If that
+  agent does not exist, the call screen says so and no call starts. If you
+  call from a chat of another agent, the call goes to the main session of
+  the persona's agent.
+- **Picture.** The supply takes at most 3 MB. The call screen makes a
+  larger picture smaller. Anam then makes the face; until it is ready, a
+  stock face is shown and the call screen says so.
+- **Manner.** Choose a preset style or write your own notes. Anam does not
+  take both.
 
 ## How a call behaves
 
@@ -50,18 +68,21 @@ In `openclaw.json`, under `plugins.entries.anam-avatar.config`:
 
 | Setting | Meaning |
 |---|---|
-| `supplyUrl` | Address that returns a session token |
-| `personas` | List of `id`, `label` and `agentId`. `id` names the face and voice at the supply; `agentId` is the agent that answers |
+| `supplyUrl` | Address of the supply. Only its host is used |
 
-The supply receives `POST {"persona": "<persona id>"}` and returns
-`{"sessionToken": "…", "idleVideoUrl": "https://…", "faceState": "ready"}`.
+The plugin asks the supply:
+
+| Request | Sends | Gets |
+|---|---|---|
+| `POST /session` | `persona` | `sessionToken`, `idleVideoUrl`, `faceState` |
+| `POST /session/end` | `sessionId` | `ended` |
+| `GET /personas` | | `personas` |
+| `POST /personas`, `PATCH /personas/<id>` | `caller`, `fields` | `persona` |
+| `GET /voices?search=` | | `voices` |
+
 The video is optional. Without one, the last live picture is shown during
-a change of session. When `faceState` is `seeding`, `failed` or `stock`,
-the call shows a stock face and the call screen says why. A persona that
-the supply does not know is a 404, and the call screen shows the
-`error.message` of the answer. To end a session, the supply receives
-`POST {"sessionId": "<id>"}` at the same address plus `/end`, and
-returns `{"ended": true}`. If `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` are set,
+a change of session. A refusal is `{"error": {"message": "…"}}`, and the
+call screen shows the message. If `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` are set,
 they are sent as Cloudflare Access headers.
 
 ## Known limits
@@ -88,7 +109,8 @@ combine a new panel with an old call page.
 
 | File | Job |
 |---|---|
-| `src/index.ts` | Runs in the gateway: tokens, call page, call record |
+| `src/index.ts` | Runs in the gateway: requests to the supply, call page, call record |
+| `src/persona-ui.ts` | The list of personas and the form to change them |
 | `src/control-ui.ts` | The call screen and its link to OpenClaw's chat |
 | `src/call-session.ts` | One call: words, answers, change of session |
 | `src/call-frame.ts`, `src/call-logic.ts` | The page that runs the Anam SDK. It has its own security policy because the Control UI's policy blocks the SDK |
