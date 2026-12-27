@@ -28,7 +28,18 @@ errorNote.style.cssText = "position:absolute;inset:0;display:grid;place-items:ce
 
 document.documentElement.style.height = "100%";
 document.body.style.cssText = "margin:0;height:100%;background:#101014;overflow:hidden";
-document.body.append(video, lastPicture, idleLoop, errorNote);
+// The idle loop has another shape than the live picture, so both fill one box.
+const picture = document.createElement("div");
+picture.append(video, lastPicture, idleLoop);
+document.body.append(picture, errorNote);
+
+function shapePicture(ratio: number) {
+  picture.style.cssText = `position:absolute;inset:0;margin:auto;overflow:hidden;width:min(100vw, ${100 * ratio}vh);aspect-ratio:${ratio}`;
+}
+shapePicture(innerHeight > innerWidth ? 2 / 3 : 3 / 2);
+video.addEventListener("resize", () => {
+  if (video.videoWidth) shapePicture(video.videoWidth / video.videoHeight);
+});
 
 let sessionOnScreen = false;
 
