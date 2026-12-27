@@ -18,12 +18,31 @@ const SDK_STUB = `export const defineFeatureContract = (c) => c;
 export const createFeatureClient = (_contract, host) => host.client;
 export const defineControlUiPlugin = (plugin) => plugin;`;
 const token = ["e30", Buffer.from("{}").toString("base64"), "x"].join(".");
-const PAGE = `<!doctype html><meta charset="utf-8"><body><script type="module">
+// "/" mounts the page, "/#panel" the side panel in a flex row as OpenClaw
+// draws it, "/#button" a chat with the header button that opens the page.
+const PAGE = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/panel.css"><body><script type="module">
 import plugin from "/panel.js";
+const view = location.hash.slice(1);
 const answers = { personas: { personas: [{ id: "main", label: "main" }] }, start_session: { sessionToken: "${token}" } };
 const client = { on: () => () => {}, invoke: async (operation) => answers[operation] ?? {} };
-plugin.activate({ ui: { registerNavigation() {}, registerPanel() {}, registerAction() {},
-  registerPage: (page) => page.mount(document.body, { host: { client } }) } });
+const pages = {};
+const add = (tag, style = "") => document.body.appendChild(Object.assign(document.createElement(tag), { style }));
+plugin.activate({
+  navigation: { openPage: ({ id, params }) => pages[id].mount(document.body, { host: { client }, props: params }) },
+  ui: {
+    registerNavigation() {},
+    registerPage(page) {
+      pages[page.id] = page;
+      if (!view) page.mount(document.body, { host: { client } });
+    },
+    registerPanel(panel) {
+      if (view === "panel") panel.mount(add("div", "display:flex;width:480px;height:600px"), { host: { client }, props: { sessionKey: "chat" } });
+    },
+    registerAction(action) {
+      if (view === "button") add("button").onclick = () => action.run({ sessionKey: "chat", agentId: "main" });
+    },
+  },
+});
 </script>`;
 
 const close = [];
@@ -96,19 +115,20 @@ before(async () => {
 });
 after(() => { for (const stop of close) stop(); });
 
-async function openPanel(engine, options, callPage) {
+async function openPanel(engine, options, callPage, view = "") {
   const port = await listen(createSite((request, response) => {
     const path = request.url.split("?")[0];
     const send = (type, body, headers = {}) => { response.writeHead(200, { "Content-Type": type, ...headers }); response.end(body); };
     if (path === "/") send("text/html", PAGE);
     else if (path === "/panel.js") send("text/javascript", files.panel);
+    else if (path === "/panel.css") send("text/css", readFileSync("src/control-ui.css"));
     else if (path === "/plugins/anam-avatar/call") send("text/html", '<!doctype html><meta charset="utf-8"><body><script src="/bundle.js"></script>', { "Content-Security-Policy": csp });
     else if (path === "/bundle.js") send("text/javascript", callPage);
     else { response.writeHead(404); response.end(); }
   }));
   const browser = await engine.launch({ ...options, proxy: { server: `http://127.0.0.1:${proxyPort}`, bypass: "127.0.0.1" } });
   const page = await (await browser.newContext({ ignoreHTTPSErrors: true })).newPage();
-  await page.goto(`http://127.0.0.1:${port}/`);
+  await page.goto(`http://127.0.0.1:${port}/#${view}`);
   return { browser, page };
 }
 
@@ -125,6 +145,29 @@ for (const [name, [engine, options]] of Object.entries(BROWSERS)) {
       await page.waitForTimeout(500);
       await page.click(".anam-call");
       await page.locator(".anam-status", { hasText: /^Live/ }).waitFor({ timeout: 15_000 });
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test(`${name}: the Video call button starts a call`, { timeout: 45_000 }, async () => {
+    const { browser, page } = await openPanel(engine, options, files.callPage, "button");
+    try {
+      await page.click("body > button");
+      await page.locator(".anam-status", { hasText: /^Live/ }).waitFor({ timeout: 15_000 });
+    } finally {
+      await browser.close();
+    }
+  });
+
+  test(`${name}: the side panel shows the call screen`, { timeout: 45_000 }, async () => {
+    const { browser, page } = await openPanel(engine, options, files.callPage, "panel");
+    try {
+      await page.waitForFunction(() => document.querySelector(".anam-name")?.textContent === "main");
+      const { width, height } = await page.locator(".anam-stage").boundingBox();
+      assert.equal(width, 480);
+      assert.ok(height > 300 && height <= 600, `height ${height}`);
+      assert.match(await page.textContent(".anam-status"), /^Not in a call/);
     } finally {
       await browser.close();
     }

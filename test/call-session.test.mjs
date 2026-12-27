@@ -59,7 +59,7 @@ function rig({ connect = true, mintToken, endSession = async () => {}, steer = a
       clock.set(() => turn.resolve({ text: "", pieces: 0, part: 0 }), 200);
     },
     record: (r) => records.push(r),
-    onState() {}, onCaption() {}, log() {},
+    onState() {}, onCaption() {}, onFace() {}, log() {},
     onStatus: (s) => { status = s; },
   });
   const starts = () => sent.filter((m) => m.type === "anam:start");
