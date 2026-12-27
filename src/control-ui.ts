@@ -85,7 +85,6 @@ function bindMute(mute: HTMLButtonElement, setMuted: (muted: boolean) => void) {
 }
 
 type FeatureHost =Parameters<typeof createFeatureClient>[1];
-type ViewContext = { host: FeatureHost; reportError?: (error: unknown) => void };
 
 // Without a sessionKey (the sidebar page) voice turns run in the
 // agent's main session.
@@ -192,32 +191,16 @@ function mountCall(container: HTMLElement, host: FeatureHost, sessionKey?: strin
   };
 }
 
-// A mount that fails before the stage is drawn must not leave an
-// empty tab: say what happened in the tab and tell the host, which
-// offers a retry. Seen on the navigation page after an update.
-function mount(container: HTMLElement, context: ViewContext, sessionKey?: string) {
-  try {
-    return mountCall(container, context.host, sessionKey);
-  } catch (error) {
-    log(`the call screen could not start: ${String(error)}`);
-    const note = element("div", "anam-mount-error",
-      `The call screen could not start: ${error instanceof Error ? error.message : String(error)}`);
-    container.replaceChildren(note);
-    context.reportError?.(error);
-    return { dispose: () => note.remove() };
-  }
-}
-
 export default defineControlUiPlugin({
   id: contract.pluginId,
   activate(host) {
     host.ui.registerNavigation({ id: "avatar", label: "Anam Avatar", page: { id: "avatar" }, icon: "video" });
-    host.ui.registerPage({ id: "avatar", label: "Anam Avatar", mount: (container, context) => mount(container, context) });
+    host.ui.registerPage({ id: "avatar", label: "Anam Avatar", mount: (container, context) => mountCall(container, context.host) });
     host.ui.registerPanel({
       id: "call",
       label: "Anam Avatar",
       icon: "video",
-      mount: (container, context) => mount(container, context, context.props.sessionKey),
+      mount: (container, context) => mountCall(container, context.host, context.props.sessionKey),
     });
     host.ui.registerAction({
       id: "open-call",

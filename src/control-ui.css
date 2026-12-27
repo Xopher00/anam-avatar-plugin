@@ -22,4 +22,3 @@
 .anam-typer input::placeholder { color: rgba(255,255,255,.55); }
 .anam-typer button { padding: 10px 18px; border-radius: 999px; border: 0; background: #f5f5f7; color: #101014; font: inherit; font-weight: 600; cursor: pointer; }
 .anam-typer input:disabled, .anam-typer button:disabled { opacity: .4; cursor: default; }
-.anam-mount-error { padding: 20px; font: inherit; }
