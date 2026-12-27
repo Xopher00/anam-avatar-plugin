@@ -14,24 +14,23 @@ call. The sidebar page and the side panel wait for the green button.
 ## How a call behaves
 
 **Replies.** The agent's text goes to Anam as it is written, so speech
-starts before the reply is complete. `[[directive]]` tags and voice ids
-are removed first. After 10 seconds without new text, for example during
-a slow tool, the speech stream is closed and the next text opens a new
-one. Anam closes a silent stream itself after 15 seconds.
+starts before the reply is complete.
 
-**Interrupting.** Anam stops speaking when it hears you. The agent does
-not stop: it gets your words at its next step, as OpenClaw does for a
-chat message, and its tools go on. You hear the answer that knows your
-new words; the rest of the old answer is only in the chat. If the agent
-cannot take the words, they become the next turn. To cancel the work,
-say only "stop", "cancel" or "never mind". A cough does nothing.
+**Interrupting.** Anam decides when you speak, when you are done, and
+what is noise. It stops its voice when it hears you. What you say goes to
+OpenClaw as an ordinary chat message (`chat.send`). When the agent is at
+work, OpenClaw gives it your words at its next step and its tools go on.
+You hear the answer that knows your new words; the rest of the old answer
+is only in the chat. To cancel the work, say only "stop", "cancel" or
+"never mind".
 
 **Longer than 3 minutes.** Anam's free plan ends a session after 3
 minutes and allows one session at a time. From 2:30 the plugin changes
 to a new session at the first pause, and at 2:52 without one. There is a
 short gap in which you are not heard: the status shows "One moment…" and
-the avatar's idle video plays. A reply that has not begun waits for the
-new session. Two failed connections in a row end the call.
+the avatar's idle video plays. Text that the agent writes in the gap is
+spoken in the new session. A session that closes by itself is replaced
+only when it lasted a minute; otherwise the call ends.
 The old session is ended at Anam before the next one starts. If Anam
 still refuses a start because of the one-session limit, the plugin tries
 again after 3, 6 and 10 seconds.
@@ -69,10 +68,8 @@ they are sent as Cloudflare Access headers.
 
 - A change of session at 2:52 can cut a sentence. The full text is in
   the chat.
-- Words that Anam did not speak because of a noise are not repeated.
-- If you speak while a command runs, the agent can answer you before the
-  command ends. The command's result then arrives in the chat and is not
-  spoken.
+- When Anam stops for a noise, the rest of that message is only in the
+  chat. The agent's next message is spoken.
 - The browser console shows each session's length and why it closed.
   Lines start with `anam-avatar:`.
 
@@ -92,9 +89,8 @@ combine a new panel with an old call page.
 | File | Job |
 |---|---|
 | `src/index.ts` | Runs in the gateway: tokens, call page, call record |
-| `src/agent-turns.ts` | Runs in the gateway: starts, steers and cancels the agent's turns |
-| `src/control-ui.ts` | The call screen |
-| `src/call-session.ts` | One call: turns, speech, change of session |
+| `src/control-ui.ts` | The call screen and its link to OpenClaw's chat |
+| `src/call-session.ts` | One call: words, answers, change of session |
 | `src/call-frame.ts`, `src/call-logic.ts` | The page that runs the Anam SDK. It has its own security policy because the Control UI's policy blocks the SDK |
 
 Background and sources: `RESEARCH.md`.

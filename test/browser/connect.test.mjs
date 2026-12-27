@@ -25,18 +25,19 @@ import plugin from "/panel.js";
 const view = location.hash.slice(1);
 const answers = { personas: { personas: [{ id: "main", label: "main" }] }, start_session: { sessionToken: "${token}" } };
 const client = { on: () => () => {}, invoke: async (operation) => answers[operation] ?? {} };
+const host = { client, onEvent: () => () => {}, request: async () => ({}) };
 const pages = {};
 const add = (tag, style = "") => document.body.appendChild(Object.assign(document.createElement(tag), { style }));
 plugin.activate({
-  navigation: { openPage: ({ id, params }) => pages[id].mount(document.body, { host: { client }, props: params }) },
+  navigation: { openPage: ({ id, params }) => pages[id].mount(document.body, { host, props: params }) },
   ui: {
     registerNavigation() {},
     registerPage(page) {
       pages[page.id] = page;
-      if (!view) page.mount(document.body, { host: { client } });
+      if (!view) page.mount(document.body, { host });
     },
     registerPanel(panel) {
-      if (view === "panel") panel.mount(add("div", "display:flex;width:480px;height:600px"), { host: { client }, props: { sessionKey: "chat" } });
+      if (view === "panel") panel.mount(add("div", "display:flex;width:480px;height:600px"), { host, props: { sessionKey: "chat" } });
     },
     registerAction(action) {
       if (view === "button") add("button").onclick = () => action.run({ sessionKey: "chat", agentId: "main" });

@@ -7,7 +7,6 @@ import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { getToolPluginMetadata } from "openclaw/plugin-sdk/tool-plugin";
 import { Type, type Static } from "typebox";
-import { createAgentTurns, sessionKeyOf } from "./agent-turns.js";
 import { formatDuration } from "./call-logic.js";
 import { contract } from "./contract.js";
 import { VERSION } from "./version.js";
@@ -46,27 +45,24 @@ const CALL_CSP = [
 
 interface CallRecord {
   kind: "start" | "end";
-  persona?: string;
-  sessionKey?: string;
+  label: string;
+  sessionKey: string;
   durationSec?: number;
   reason?: string;
   anamSessionIds?: string[];
-  replyMs?: number[];
 }
 
 // What was said is not repeated here: every voice turn is already in the chat.
-function recordText(label: string, input: CallRecord): string {
-  if (input.kind === "start") return `Video call with ${label} started.`;
+function recordText(input: CallRecord): string {
+  if (input.kind === "start") return `Video call with ${input.label} started.`;
   const ids = input.anamSessionIds ?? [];
-  const replies = (input.replyMs ?? []).map((ms) => `${(ms / 1000).toFixed(1)}s`);
-  return `Video call with ${label} ended after ${formatDuration(input.durationSec ?? 0)} (${input.reason ?? "unknown"}).` +
-    (ids.length ? ` Anam session${ids.length > 1 ? "s" : ""}: ${ids.join(", ")}.` : "") +
-    // Timings ride the handover record that already lands in the
-    // chat, so nobody has to eyeball the status line mid-call.
-    (replies.length ? ` Reply times, speech end to first audio sent: ${replies.join(", ")}.` : "");
+  return `Video call with ${input.label} ended after ${formatDuration(input.durationSec ?? 0)} (${input.reason ?? "unknown"}).` +
+    (ids.length ? ` Anam session${ids.length > 1 ? "s" : ""}: ${ids.join(", ")}.` : "");
 }
 
-async function appendToChat(api: OpenClawPluginApi, agentId: string, sessionKey: string, type: string, text: string) {
+async function appendToChat(api: OpenClawPluginApi, sessionKey: string, type: string, text: string) {
+  const agentId = /^agent:([^:]+):/.exec(sessionKey)?.[1];
+  if (!agentId) throw new Error(`anam-avatar: ${sessionKey} names no agent`);
   const generation = await api.runtime.system.captureSessionGeneration({ agentId, sessionKey });
   if (!generation) throw new Error(`anam-avatar: no session found for ${sessionKey}`);
   const result = await api.runtime.system.postSessionNotice({
@@ -162,7 +158,7 @@ const plugin = defineFeaturePlugin({
   contract,
   name: "Anam Avatar",
   description: "Anam face layer for OpenClaw, client-side brain.",
-  setup(api, events) {
+  setup(api) {
     const config = ((api as { pluginConfig?: PluginConfig }).pluginConfig ??
       (api.config as { plugins?: { entries?: Record<string, { config?: PluginConfig }> } })
         ?.plugins?.entries?.["anam-avatar"]?.config ??
@@ -180,16 +176,10 @@ const plugin = defineFeaturePlugin({
       if (status < 200 || status >= 300) throw new Error(refusalText(status, text));
       return JSON.parse(text) as unknown;
     };
-    const turns = createAgentTurns(api, (piece) => events.emit("reply_chunk", piece));
     return {
-      reply: ({ text, persona, sessionKey, turnId }: { text: string; persona?: string; sessionKey?: string; turnId: string }) =>
-        turns.reply({ turnId, text, sessionKey, agentId: personaOf(persona).agentId }),
-      steer: (input: { turnId: string; text: string }) => turns.steer(input),
-      interrupt: (input: { turnId: string }) => turns.interrupt(input),
       async handover(input: CallRecord) {
-        const { label, agentId } = personaOf(input.persona);
         const type = input.kind === "start" ? "call-started" : "call-ended";
-        await appendToChat(api, agentId, sessionKeyOf(agentId, input.sessionKey), type, recordText(label, input));
+        await appendToChat(api, input.sessionKey, type, recordText(input));
         return { recorded: true };
       },
       async personas() {
