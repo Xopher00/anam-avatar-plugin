@@ -81,7 +81,7 @@ an agentId; face/voice are the plugin's own concern.
   and the face; completed turns go to the chosen OpenClaw agent;
   reply text returns via `talk()`. No canon or API key reaches Anam.
 - Supply is external: a session token is minted per call from a pooled
-  account; face/voice resolve supply-side per man per account. The
+  account; face/voice resolve supply-side per persona per account. The
   plugin never holds an Anam key.
 - The Anam SDK cannot run in the Control UI page (shell CSP blocks
   api.anam.ai, measured 2026-12-20), so the call runs in a
@@ -92,10 +92,10 @@ an agentId; face/voice are the plugin's own concern.
 ## Design rules taken from the above
 1. A call screen, not a form: face fills the stage, name and state
    overlaid, one call/end control, mute beside it.
-2. Agent (man) chosen before the call, locked during it.
+2. Persona chosen before the call, locked during it.
 3. State always visible: not in a call / connecting / live / failed,
    with the real error text on failure.
 4. Captions carry the transcript both ways.
-5. Turns land in the man's own session (`anam-avatar:<agent>`).
+5. Turns land in the persona's own session (`anam-avatar:<agent>`).
 6. Idle timeout and picture-in-picture are the known next steps
    (LemonSlice defaults: 60s timeout, PiP hangout mode).

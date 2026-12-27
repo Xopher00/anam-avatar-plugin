@@ -4,7 +4,7 @@ import type { Clock } from "./call-logic.js";
 export const TOKEN_MAX_AGE_MS = 50 * 60_000;
 const MINT_TIMEOUT_MS = 40_000;
 
-export interface SessionToken { sessionToken: string; idleVideoUrl?: string }
+export interface SessionToken { sessionToken: string; idleVideoUrl?: string; faceState?: string }
 
 /** Holds one unused token ahead of need, for one persona, while it is fresh. */
 export class TokenStore {
@@ -27,14 +27,14 @@ export class TokenStore {
     this.held = { persona, token, at: this.clock.now() };
   }
 
-  async take(persona: string): Promise<string> {
+  async take(persona: string): Promise<SessionToken> {
     if (!this.has(persona)) {
       this.held = null;
       await this.prefetch(persona);
     }
     const { token } = this.held!;
     this.held = null;
-    return token.sessionToken;
+    return token;
   }
 
   private mint(persona: string): Promise<SessionToken> {

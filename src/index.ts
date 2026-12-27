@@ -23,9 +23,7 @@ const PluginConfig = Type.Object(
 );
 type Persona = Static<typeof Persona>;
 type PluginConfig = Static<typeof PluginConfig>;
-// One persona until a man actually has his own agent and face:
-// placeholder picker entries that all answer as main are worse
-// than no picker.
+// One entry: placeholders that all answer as main are worse than no picker.
 const DEFAULT_PERSONAS: Persona[] = [{ id: "main", label: "the persona", agentId: "main" }];
 
 const CALL_HTML = `<!doctype html>
@@ -114,6 +112,18 @@ function accessHeaders(): Record<string, string> {
   return id && secret ? { "CF-Access-Client-Id": id, "CF-Access-Client-Secret": secret } : {};
 }
 
+function refusalText(status: number, text: string): string {
+  let message: unknown;
+  try {
+    message = (JSON.parse(text) as { error?: { message?: unknown } } | null)?.error?.message;
+  } catch {
+    // Cloudflare answers with a page, not JSON, when the relay itself is down.
+    message = undefined;
+  }
+  if (typeof message !== "string" || !message) return `supply ${status}: ${text.slice(0, 300)}`;
+  return status === 404 ? message : `supply ${status}: ${message}`;
+}
+
 // The end route sits below the session route.
 function endUrlOf(supplyUrl: string): string {
   const url = new URL(supplyUrl);
@@ -167,7 +177,7 @@ const plugin = defineFeaturePlugin({
     };
     const askSupply = async (url: string, body: unknown) => {
       const { status, text } = await postJson(url, accessHeaders(), body);
-      if (status < 200 || status >= 300) throw new Error(`supply ${status}: ${text}`);
+      if (status < 200 || status >= 300) throw new Error(refusalText(status, text));
       return JSON.parse(text) as unknown;
     };
     const turns = createAgentTurns(api, (piece) => events.emit("reply_chunk", piece));
@@ -186,9 +196,10 @@ const plugin = defineFeaturePlugin({
         return { personas };
       },
       async start_session({ persona }: { persona?: string }) {
-        const answer = await askSupply(supplyAddress(), { man: personaOf(persona).id });
-        const { sessionToken, idleVideoUrl } = answer as { sessionToken: string; idleVideoUrl?: string | null };
-        return { sessionToken, ...(idleVideoUrl ? { idleVideoUrl } : {}) };
+        const answer = await askSupply(supplyAddress(), { persona: personaOf(persona).id });
+        const { sessionToken, idleVideoUrl, faceState } = answer as
+          { sessionToken: string; idleVideoUrl?: string | null; faceState?: string };
+        return { sessionToken, ...(idleVideoUrl ? { idleVideoUrl } : {}), ...(faceState ? { faceState } : {}) };
       },
       async end_session({ sessionId }: { sessionId: string }) {
         const { ended } = await askSupply(endUrlOf(supplyAddress()), { sessionId }) as { ended: boolean };

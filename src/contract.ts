@@ -16,7 +16,11 @@ export const contract = defineFeatureContract({
         { persona: Type.Optional(Type.String({ maxLength: 128 })) },
         { additionalProperties: false },
       ),
-      output: Type.Object({ sessionToken: Type.String(), idleVideoUrl: Type.Optional(Type.String()) }),
+      output: Type.Object({
+        sessionToken: Type.String(),
+        idleVideoUrl: Type.Optional(Type.String()),
+        faceState: Type.Optional(Type.String()),
+      }),
     },
     end_session: {
       kind: "action",

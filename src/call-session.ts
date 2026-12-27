@@ -46,6 +46,7 @@ export interface CallDeps {
   onState(state: CallState): void;
   onStatus(text: string): void;
   onCaption(text: string): void;
+  onFace(state: string | undefined): void;
   log(text: string): void;
 }
 
@@ -80,6 +81,8 @@ const STOP_PHRASE = /^(?:(?:stop|cancel|abort|never ?mind|please|it|that|this|no
 export function isStopCommand(text: string): boolean {
   return STOP_VERB.test(text) && STOP_PHRASE.test(text);
 }
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export class CallSession {
   private state: CallState = "off";
@@ -125,6 +128,8 @@ export class CallSession {
     this.tokens = new TokenStore(deps.clock, (persona) => deps.mint(persona), (token) => {
       this.idleVideoUrl = token.idleVideoUrl;
       this.showIdleVideo();
+      // During a call the token held ahead is for the next session, not this one.
+      if (!this.active) deps.onFace(token.faceState);
     });
   }
 
@@ -214,15 +219,16 @@ export class CallSession {
   }
 
   private async connect(mine = ++this.session) {
-    let token: string;
+    let token: SessionToken;
     try {
       token = await this.tokens.take(this.persona.id);
     } catch (error) {
-      if (mine === this.session) this.connectionFailed(`no session token: ${String(error)}`);
+      if (mine === this.session) this.connectionFailed(`no session token: ${messageOf(error)}`);
       return;
     }
     if (mine !== this.session) return;
-    this.deps.toFrame({ type: "anam:start", token, session: mine, muted: this.muted });
+    this.deps.onFace(token.faceState);
+    this.deps.toFrame({ type: "anam:start", token: token.sessionToken, session: mine, muted: this.muted });
     this.timers.arm("connect", CONNECT_TIMEOUT_MS, () => this.connectionFailed("face did not connect in 30s"));
   }
 
@@ -328,7 +334,10 @@ export class CallSession {
   private prefetch() {
     this.tokens.prefetch(this.persona.id).then(
       () => this.maybeSwitch(),
-      (error) => this.deps.log(`token prefetch failed: ${String(error)}`),
+      (error) => {
+        this.deps.log(`token prefetch failed: ${messageOf(error)}`);
+        if (!this.active) this.deps.onCaption(messageOf(error));
+      },
     );
   }
 

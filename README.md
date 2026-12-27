@@ -8,6 +8,9 @@ thinking. Each thing you say runs in the chat you opened the call from.
 From the sidebar page it runs in the agent's main session
 (`agent:<agentId>:main`).
 
+**Video call** in a chat's header opens the call page and starts the
+call. The sidebar page and the side panel wait for the green button.
+
 ## How a call behaves
 
 **Replies.** The agent's text goes to Anam as it is written, so speech
@@ -51,10 +54,13 @@ In `openclaw.json`, under `plugins.entries.anam-avatar.config`:
 | `supplyUrl` | Address that returns a session token |
 | `personas` | List of `id`, `label` and `agentId`. `id` names the face and voice at the supply; `agentId` is the agent that answers |
 
-The supply receives `POST {"man": "<persona id>"}` and returns
-`{"sessionToken": "…", "idleVideoUrl": "https://…"}`. The video is
-optional. Without one, the last live picture is shown during a change of
-session. To end a session, the supply receives
+The supply receives `POST {"persona": "<persona id>"}` and returns
+`{"sessionToken": "…", "idleVideoUrl": "https://…", "faceState": "ready"}`.
+The video is optional. Without one, the last live picture is shown during
+a change of session. When `faceState` is `seeding`, `failed` or `stock`,
+the call shows a stock face and the call screen says why. A persona that
+the supply does not know is a 404, and the call screen shows the
+`error.message` of the answer. To end a session, the supply receives
 `POST {"sessionId": "<id>"}` at the same address plus `/end`, and
 returns `{"ended": true}`. If `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` are set,
 they are sent as Cloudflare Access headers.
