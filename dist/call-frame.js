@@ -6485,8 +6485,10 @@
         if (command.muted) next.muteInputAudio();
         subscribe(next, post);
         await next.streamToVideoElement(deps.videoId);
+        if (mine !== startCount) await next.stopStreaming().catch(() => {
+        });
       } catch (error) {
-        post({ type: "anam:error", message: errorText(error) });
+        if (mine === startCount) post({ type: "anam:error", message: errorText(error) });
       }
     }
     async function say(turnId, text) {
@@ -6542,7 +6544,7 @@
   }
 
   // src/version.ts
-  var VERSION = "0.3.8-0f1146f";
+  var VERSION = "0.3.9-802ca55";
 
   // src/call-frame.ts
   var COVER = "position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .2s;pointer-events:none";

@@ -88,6 +88,12 @@ function accessHeaders() {
     const { CF_ACCESS_CLIENT_ID: id, CF_ACCESS_CLIENT_SECRET: secret } = process.env;
     return id && secret ? { "CF-Access-Client-Id": id, "CF-Access-Client-Secret": secret } : {};
 }
+// The end route sits below the session route.
+function endUrlOf(supplyUrl) {
+    const url = new URL(supplyUrl);
+    url.pathname = url.pathname.replace(/\/?$/, "/end");
+    return url.href;
+}
 function registerCallPage(api) {
     const shared = { "Content-Security-Policy": CALL_CSP, "Cache-Control": "no-store" };
     api.registerHttpRoute({
@@ -128,6 +134,18 @@ const plugin = defineFeaturePlugin({
         const personas = config.personas?.length ? config.personas : DEFAULT_PERSONAS;
         const personaOf = (id) => personas.find((p) => p.id === id) ?? personas[0];
         registerCallPage(api);
+        const supplyAddress = () => {
+            const supplyUrl = config.supplyUrl ?? process.env.ANAM_SUPPLY_URL;
+            if (!supplyUrl)
+                throw new Error("anam-avatar: set plugins.entries.anam-avatar.config.supplyUrl");
+            return supplyUrl;
+        };
+        const askSupply = async (url, body) => {
+            const { status, text } = await postJson(url, accessHeaders(), body);
+            if (status < 200 || status >= 300)
+                throw new Error(`supply ${status}: ${text}`);
+            return JSON.parse(text);
+        };
         const turns = createAgentTurns(api, (piece) => events.emit("reply_chunk", piece));
         return {
             reply: ({ text, persona, sessionKey, turnId }) => turns.reply({ turnId, text, sessionKey, agentId: personaOf(persona).agentId }),
@@ -143,14 +161,13 @@ const plugin = defineFeaturePlugin({
                 return { personas };
             },
             async start_session({ persona }) {
-                const supplyUrl = config.supplyUrl ?? process.env.ANAM_SUPPLY_URL;
-                if (!supplyUrl)
-                    throw new Error("anam-avatar: set plugins.entries.anam-avatar.config.supplyUrl");
-                const { status, text } = await postJson(supplyUrl, accessHeaders(), { man: personaOf(persona).id });
-                if (status < 200 || status >= 300)
-                    throw new Error(`supply ${status}: ${text}`);
-                const { sessionToken, idleVideoUrl } = JSON.parse(text);
+                const answer = await askSupply(supplyAddress(), { man: personaOf(persona).id });
+                const { sessionToken, idleVideoUrl } = answer;
                 return { sessionToken, ...(idleVideoUrl ? { idleVideoUrl } : {}) };
+            },
+            async end_session({ sessionId }) {
+                const { ended } = await askSupply(endUrlOf(supplyAddress()), { sessionId });
+                return { ended };
             },
         };
     },

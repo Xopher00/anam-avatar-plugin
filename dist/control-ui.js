@@ -100,6 +100,9 @@ function mountCall(container, host, sessionKey) {
                 ui.frame.contentWindow?.postMessage(message, frameOrigin);
         },
         mint: (id) => feature.invoke("start_session", { persona: id }),
+        endSession: async (sessionId) => {
+            await feature.invoke("end_session", { sessionId });
+        },
         reply: ({ text, turnId }) => feature.invoke("reply", { text, turnId, persona: persona.id, sessionKey }),
         steer: (input) => feature.invoke("steer", input),
         interrupt: (turnId) => feature.invoke("interrupt", { turnId }),

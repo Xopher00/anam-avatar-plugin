@@ -14,6 +14,10 @@ export const NOISE_MS = 1_500;
 const HEALTHY_SESSION_MS = 60_000;
 const MAX_FAILURES = 2;
 const CONNECT_TIMEOUT_MS = 30_000;
+const END_SESSION_TIMEOUT_MS = 5_000;
+// Anam can still count a session for some seconds after it is over.
+const REFUSED_WAITS_MS = [3_000, 6_000, 10_000];
+const REFUSED = /concurren|session limit/i;
 const WORDS_TIMEOUT_MS = 4_000;
 const SPEECH_END_TIMEOUT_MS = 30_000;
 const LATE_PIECES_MS = 2_000;
@@ -36,6 +40,7 @@ export class CallSession {
     ready = false;
     readyAt = 0;
     failures = 0;
+    refusals = 0;
     switchDue = false;
     switchForced = false;
     turnCount = 0;
@@ -53,6 +58,8 @@ export class CallSession {
     lastReplyMs = 0;
     replyMs = [];
     anamSessionIds = [];
+    /** The session Anam still counts, until it is ended there. */
+    anamSessionId = "";
     constructor(deps) {
         this.deps = deps;
         this.timers = new Timers(deps.clock);
@@ -79,6 +86,7 @@ export class CallSession {
         this.waiting = [];
         this.anamSessionIds = [];
         this.failures = 0;
+        this.refusals = 0;
         this.lastReplyMs = 0;
         this.replyMs = [];
         this.startedAt = this.deps.clock.now();
@@ -101,6 +109,7 @@ export class CallSession {
         this.timers.disarmAll();
         this.idle.cancel();
         this.deps.toFrame({ type: "anam:stop" });
+        void this.endAtAnam();
         this.deps.log(`call ended: ${reason}`);
         this.setState("off");
         this.deps.onStatus(`Call ended (${reason})`);
@@ -144,8 +153,7 @@ export class CallSession {
             case "anam:history": return this.onHistory(message);
         }
     }
-    async connect() {
-        const mine = ++this.session;
+    async connect(mine = ++this.session) {
         let token;
         try {
             token = await this.tokens.take(this.persona.id);
@@ -164,6 +172,8 @@ export class CallSession {
         this.timers.disarm("connect");
         this.ready = true;
         this.readyAt = this.deps.clock.now();
+        this.refusals = 0;
+        this.anamSessionId = sessionId;
         if (sessionId)
             this.anamSessionIds.push(sessionId);
         if (this.state === "connecting") {
@@ -201,7 +211,31 @@ export class CallSession {
         this.resetSpeech();
         this.timers.disarmAll();
         this.deps.onStatus("One moment…");
-        void this.connect();
+        void this.changeSession();
+    }
+    /** Anam allows one session, so the old one is ended before the next starts. */
+    async changeSession() {
+        const mine = ++this.session;
+        this.deps.toFrame({ type: "anam:stop" });
+        if (this.anamSessionId)
+            await this.endAtAnam();
+        if (mine === this.session)
+            await this.connect(mine);
+    }
+    /** Never rejects and never takes long: the call goes on either way. */
+    endAtAnam() {
+        const sessionId = this.anamSessionId;
+        this.anamSessionId = "";
+        if (!sessionId)
+            return Promise.resolve();
+        return new Promise((resolve) => {
+            const failed = (error) => {
+                this.deps.log(`session not ended at Anam: ${String(error)}`);
+                resolve();
+            };
+            const timeout = this.deps.clock.set(() => failed("no answer in 5s"), END_SESSION_TIMEOUT_MS);
+            this.deps.endSession(sessionId).then(resolve, failed).finally(() => this.deps.clock.clear(timeout));
+        });
     }
     onClosed(reason, details) {
         const healthy = this.ready && this.deps.clock.now() - this.readyAt >= HEALTHY_SESSION_MS;
@@ -220,7 +254,16 @@ export class CallSession {
             return this.deps.onCaption(message);
         if (/permission|NotAllowed/i.test(message))
             return this.end(message);
+        if (REFUSED.test(message) && this.refusals < REFUSED_WAITS_MS.length)
+            return this.connectLater();
         this.connectionFailed(message);
+    }
+    connectLater() {
+        // Anything more from the refused session is ignored.
+        const mine = ++this.session;
+        this.timers.disarm("connect");
+        this.deps.onStatus("One moment…");
+        this.timers.arm("retry", REFUSED_WAITS_MS[this.refusals++], () => void this.connect(mine));
     }
     connectionFailed(reason) {
         this.failures++;

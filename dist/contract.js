@@ -14,6 +14,12 @@ export const contract = defineFeatureContract({
             input: Type.Object({ persona: Type.Optional(Type.String({ maxLength: 128 })) }, { additionalProperties: false }),
             output: Type.Object({ sessionToken: Type.String(), idleVideoUrl: Type.Optional(Type.String()) }),
         },
+        end_session: {
+            kind: "action",
+            description: "End an Anam session at the supply side, so it no longer counts against the limit.",
+            input: Type.Object({ sessionId: Type.String({ minLength: 1, maxLength: 128 }) }, { additionalProperties: false }),
+            output: Type.Object({ ended: Type.Boolean() }),
+        },
         reply: {
             kind: "action",
             description: "Run one user turn in the given session (default: the agent's main session); return the reply text and how many reply_chunk events carried it.",

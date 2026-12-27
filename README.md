@@ -29,6 +29,9 @@ to a new session at the first pause, and at 2:52 without one. There is a
 short gap in which you are not heard: the status shows "One moment…" and
 the avatar's idle video plays. A reply that has not begun waits for the
 new session. Two failed connections in a row end the call.
+The old session is ended at Anam before the next one starts. If Anam
+still refuses a start because of the one-session limit, the plugin tries
+again after 3, 6 and 10 seconds.
 
 **Ending.** Five minutes without speech end the call. The agent finishes
 work it has already accepted, and the answer appears in the chat.
@@ -51,7 +54,9 @@ In `openclaw.json`, under `plugins.entries.anam-avatar.config`:
 The supply receives `POST {"man": "<persona id>"}` and returns
 `{"sessionToken": "…", "idleVideoUrl": "https://…"}`. The video is
 optional. Without one, the last live picture is shown during a change of
-session. If `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` are set,
+session. To end a session, the supply receives
+`POST {"sessionId": "<id>"}` at the same address plus `/end`, and
+returns `{"ended": true}`. If `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` are set,
 they are sent as Cloudflare Access headers.
 
 ## Known limits
