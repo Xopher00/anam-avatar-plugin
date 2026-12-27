@@ -196,7 +196,7 @@ export default defineControlUiPlugin({
     id: contract.pluginId,
     activate(host) {
         host.ui.registerNavigation({ id: "avatar", label: "Anam Avatar", page: { id: "avatar" }, icon: "video" });
-        host.ui.registerPage({ id: "avatar", label: "Anam Avatar", mount: (container, context) => mount(container, context) });
+        host.ui.registerPage({ id: "avatar", label: "Anam Avatar", mount: (container, context) => mount(container, context, context.props.sessionKey) });
         host.ui.registerPanel({
             id: "call",
             label: "Anam Avatar",
@@ -209,7 +209,9 @@ export default defineControlUiPlugin({
             icon: "video",
             placement: "header",
             run({ sessionKey, agentId }) {
-                host.ui.openPanel("call", { sessionKey, agentId });
+                // The panel beside the session does not present on a phone;
+                // the page does, and carries the session it was opened from.
+                host.navigation.openPage({ id: "avatar", params: { sessionKey, ...(agentId ? { agentId } : {}) } });
             },
         });
     },
