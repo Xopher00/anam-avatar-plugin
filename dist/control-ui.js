@@ -9,6 +9,11 @@ const browserClock = {
     set: (fn, ms) => setTimeout(fn, ms),
     clear: (handle) => clearTimeout(handle),
 };
+const FACE_NOTES = {
+    seeding: "Stock face: this persona's own face is still being made.",
+    failed: "Stock face: this persona's own face could not be made.",
+    stock: "Stock face: no face of its own has been made for this persona yet.",
+};
 const log = (text) => console.warn(`anam-avatar: ${text}`);
 function element(tag, className, text = "") {
     const node = document.createElement(tag);
@@ -35,7 +40,8 @@ function buildStage() {
     topbar.append(name, status);
     const caption = element("div", "anam-caption");
     caption.setAttribute("aria-live", "polite");
-    const men = element("div", "anam-men");
+    const face = element("div", "anam-face");
+    const personas = element("div", "anam-personas");
     const controls = element("div", "anam-controls");
     const mute = button("anam-round", "🎙", "Mute microphone");
     const call = button("anam-call", "📞", "Start call");
@@ -48,9 +54,9 @@ function buildStage() {
     send.type = "submit";
     typer.append(input, send);
     const bottom = element("div", "anam-bottom");
-    bottom.append(caption, men, controls, typer);
+    bottom.append(face, caption, personas, controls, typer);
     stage.append(frame, topbar, bottom);
-    return { stage, frame, name, status, caption, men, mute, call, typer, input, send };
+    return { stage, frame, name, status, face, caption, personas, mute, call, typer, input, send };
 }
 function personaChips(personas, choose) {
     const chips = personas.map((persona) => {
@@ -73,15 +79,53 @@ function bindMute(mute, setMuted) {
         mute.setAttribute("aria-label", muted ? "Unmute microphone" : "Mute microphone");
     };
 }
+function bindTyper(typer, input, type) {
+    typer.onsubmit = (event) => {
+        event.preventDefault();
+        const text = input.value.trim();
+        if (!text)
+            return;
+        input.value = "";
+        type(text);
+    };
+}
+function linkFrame(frame, on) {
+    // Not our own origin: this page runs on OpenClaw's sandbox origin.
+    let origin = "";
+    const onMessage = (event) => {
+        if (event.source !== frame.contentWindow)
+            return;
+        if (event.data?.type === "anam:frame-ready") {
+            if (event.data.version !== VERSION) {
+                log(`call page is version ${event.data.version ?? "unknown"}, the panel is ${VERSION}`);
+                return on.outdated();
+            }
+            origin = event.origin;
+            on.ready();
+        }
+        else if (origin && event.origin === origin) {
+            on.message(event.data);
+        }
+    };
+    window.addEventListener("message", onMessage);
+    return {
+        get ready() { return origin !== ""; },
+        post(message) {
+            if (origin)
+                frame.contentWindow?.postMessage(message, origin);
+        },
+        dispose: () => window.removeEventListener("message", onMessage),
+    };
+}
+// Kept out of the page's address, because a reload must not start a call.
+let callRequested = false;
 // Without a sessionKey (the sidebar page) voice turns run in the
 // agent's main session.
-function mountCall(container, host, sessionKey) {
+function mountCall(container, host, sessionKey, startAtOnce) {
     const feature = createFeatureClient(contract, host);
     const ui = buildStage();
     let persona = { id: "main", label: "the persona" };
     let chips = [];
-    // Not our own origin: this page runs on OpenClaw's sandbox origin.
-    let frameOrigin = "";
     let notReady = "The call window is not ready yet.";
     const onState = (state) => {
         const live = state === "live";
@@ -95,10 +139,7 @@ function mountCall(container, host, sessionKey) {
     };
     const session = new CallSession({
         clock: browserClock,
-        toFrame: (message) => {
-            if (frameOrigin)
-                ui.frame.contentWindow?.postMessage(message, frameOrigin);
-        },
+        toFrame: (message) => frame.post(message),
         mint: (id) => feature.invoke("start_session", { persona: id }),
         endSession: async (sessionId) => {
             await feature.invoke("end_session", { sessionId });
@@ -114,6 +155,7 @@ function mountCall(container, host, sessionKey) {
         onState,
         onStatus: (text) => { ui.status.textContent = text; },
         onCaption: (text) => { ui.caption.textContent = text; },
+        onFace: (state = "ready") => { ui.face.textContent = FACE_NOTES[state] ?? ""; },
         log,
     });
     const showPersonas = (personas) => {
@@ -122,46 +164,40 @@ function mountCall(container, host, sessionKey) {
             ui.name.textContent = next.label;
             session.setPersona(next);
         });
-        ui.men.replaceChildren(...(personas.length > 1 ? chips : []));
+        ui.personas.replaceChildren(...(personas.length > 1 ? chips : []));
         if (!session.active)
             chips[0].click();
+        startIfRequested();
+    };
+    // Needs both the persona list and the call page, in either order.
+    const startIfRequested = () => {
+        if (!startAtOnce || !chips.length || !frame.ready)
+            return;
+        startAtOnce = false;
+        session.start();
     };
     bindMute(ui.mute, (muted) => session.setMuted(muted));
     ui.call.onclick = () => {
         if (session.active)
             session.end("owner");
-        else if (frameOrigin)
+        else if (frame.ready)
             session.start();
         else
             ui.caption.textContent = notReady;
     };
-    ui.typer.onsubmit = (event) => {
-        event.preventDefault();
-        const text = ui.input.value.trim();
-        if (!text)
-            return;
-        ui.input.value = "";
-        session.type(text);
-    };
+    bindTyper(ui.typer, ui.input, (text) => session.type(text));
     const stopPieces = feature.on("reply_chunk", (piece) => session.replyPiece(piece));
-    const onMessage = (event) => {
-        if (event.source !== ui.frame.contentWindow)
-            return;
-        if (event.data?.type === "anam:frame-ready") {
-            if (event.data.version !== VERSION) {
-                log(`call page is version ${event.data.version ?? "unknown"}, the panel is ${VERSION}`);
-                notReady = "The plugin was updated. Reload this page with Ctrl+Shift+R.";
-                ui.caption.textContent = notReady;
-                return;
-            }
-            frameOrigin = event.origin;
+    const frame = linkFrame(ui.frame, {
+        ready: () => {
             session.frameReady();
-        }
-        else if (frameOrigin && event.origin === frameOrigin) {
-            session.frameMessage(event.data);
-        }
-    };
-    window.addEventListener("message", onMessage);
+            startIfRequested();
+        },
+        outdated: () => {
+            notReady = "The plugin was updated. Reload this page with Ctrl+Shift+R.";
+            ui.caption.textContent = notReady;
+        },
+        message: (message) => session.frameMessage(message),
+    });
     onState("off");
     container.append(ui.stage);
     feature.invoke("personas", {}).then(({ personas }) => showPersonas(personas.length ? personas : [persona]), (error) => {
@@ -171,7 +207,7 @@ function mountCall(container, host, sessionKey) {
     return {
         dispose: () => {
             session.end("panel closed");
-            window.removeEventListener("message", onMessage);
+            frame.dispose();
             if (typeof stopPieces === "function")
                 stopPieces();
             ui.stage.remove();
@@ -181,8 +217,10 @@ function mountCall(container, host, sessionKey) {
 // A mount that throws must say so in the tab, not leave it empty:
 // the owner may be on a phone with no console to read.
 function mount(container, context, sessionKey) {
+    const startAtOnce = callRequested;
+    callRequested = false;
     try {
-        return mountCall(container, context.host, sessionKey);
+        return mountCall(container, context.host, sessionKey, startAtOnce);
     }
     catch (error) {
         log(`the call screen could not start: ${String(error)}`);
@@ -209,8 +247,8 @@ export default defineControlUiPlugin({
             icon: "video",
             placement: "header",
             run({ sessionKey, agentId }) {
-                // The panel beside the session does not present on a phone;
-                // the page does, and carries the session it was opened from.
+                // Not the side panel: on a phone it is too low for a face.
+                callRequested = true;
                 host.navigation.openPage({ id: "avatar", params: { sessionKey, ...(agentId ? { agentId } : {}) } });
             },
         });

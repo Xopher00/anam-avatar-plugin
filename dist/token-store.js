@@ -29,7 +29,7 @@ export class TokenStore {
         }
         const { token } = this.held;
         this.held = null;
-        return token.sessionToken;
+        return token;
     }
     mint(persona) {
         if (this.minting?.persona === persona)

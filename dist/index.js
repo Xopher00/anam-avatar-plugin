@@ -13,9 +13,7 @@ import { VERSION } from "./version.js";
 /** `id` names the face and voice at the supply, `agentId` the OpenClaw agent that answers. */
 const Persona = Type.Object({ id: Type.String(), label: Type.String(), agentId: Type.String() }, { additionalProperties: false });
 const PluginConfig = Type.Object({ supplyUrl: Type.Optional(Type.String({ format: "uri" })), personas: Type.Optional(Type.Array(Persona)) }, { additionalProperties: false });
-// One persona until a man actually has his own agent and face:
-// placeholder picker entries that all answer as main are worse
-// than no picker.
+// One entry: placeholders that all answer as main are worse than no picker.
 const DEFAULT_PERSONAS = [{ id: "main", label: "the persona", agentId: "main" }];
 const CALL_HTML = `<!doctype html>
 <html><head><meta charset="utf-8"><title>Anam call</title></head>
@@ -88,6 +86,19 @@ function accessHeaders() {
     const { CF_ACCESS_CLIENT_ID: id, CF_ACCESS_CLIENT_SECRET: secret } = process.env;
     return id && secret ? { "CF-Access-Client-Id": id, "CF-Access-Client-Secret": secret } : {};
 }
+function refusalText(status, text) {
+    let message;
+    try {
+        message = JSON.parse(text)?.error?.message;
+    }
+    catch {
+        // Cloudflare answers with a page, not JSON, when the relay itself is down.
+        message = undefined;
+    }
+    if (typeof message !== "string" || !message)
+        return `supply ${status}: ${text.slice(0, 300)}`;
+    return status === 404 ? message : `supply ${status}: ${message}`;
+}
 // The end route sits below the session route.
 function endUrlOf(supplyUrl) {
     const url = new URL(supplyUrl);
@@ -143,7 +154,7 @@ const plugin = defineFeaturePlugin({
         const askSupply = async (url, body) => {
             const { status, text } = await postJson(url, accessHeaders(), body);
             if (status < 200 || status >= 300)
-                throw new Error(`supply ${status}: ${text}`);
+                throw new Error(refusalText(status, text));
             return JSON.parse(text);
         };
         const turns = createAgentTurns(api, (piece) => events.emit("reply_chunk", piece));
@@ -161,9 +172,9 @@ const plugin = defineFeaturePlugin({
                 return { personas };
             },
             async start_session({ persona }) {
-                const answer = await askSupply(supplyAddress(), { man: personaOf(persona).id });
-                const { sessionToken, idleVideoUrl } = answer;
-                return { sessionToken, ...(idleVideoUrl ? { idleVideoUrl } : {}) };
+                const answer = await askSupply(supplyAddress(), { persona: personaOf(persona).id });
+                const { sessionToken, idleVideoUrl, faceState } = answer;
+                return { sessionToken, ...(idleVideoUrl ? { idleVideoUrl } : {}), ...(faceState ? { faceState } : {}) };
             },
             async end_session({ sessionId }) {
                 const { ended } = await askSupply(endUrlOf(supplyAddress()), { sessionId });
