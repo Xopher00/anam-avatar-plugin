@@ -299,8 +299,10 @@ export function createFrameController(deps: {
       if (command.muted) next.muteInputAudio();
       subscribe(next, post);
       await next.streamToVideoElement(deps.videoId);
+      // Overtaken while connecting: the teardown then had nothing to close yet.
+      if (mine !== startCount) await next.stopStreaming().catch(() => {});
     } catch (error) {
-      post({ type: "anam:error", message: errorText(error) });
+      if (mine === startCount) post({ type: "anam:error", message: errorText(error) });
     }
   }
 

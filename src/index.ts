@@ -114,6 +114,13 @@ function accessHeaders(): Record<string, string> {
   return id && secret ? { "CF-Access-Client-Id": id, "CF-Access-Client-Secret": secret } : {};
 }
 
+// The end route sits below the session route.
+function endUrlOf(supplyUrl: string): string {
+  const url = new URL(supplyUrl);
+  url.pathname = url.pathname.replace(/\/?$/, "/end");
+  return url.href;
+}
+
 function registerCallPage(api: OpenClawPluginApi) {
   const shared = { "Content-Security-Policy": CALL_CSP, "Cache-Control": "no-store" };
   api.registerHttpRoute({
@@ -153,6 +160,16 @@ const plugin = defineFeaturePlugin({
     const personas = config.personas?.length ? config.personas : DEFAULT_PERSONAS;
     const personaOf = (id?: string) => personas.find((p) => p.id === id) ?? personas[0];
     registerCallPage(api);
+    const supplyAddress = () => {
+      const supplyUrl = config.supplyUrl ?? process.env.ANAM_SUPPLY_URL;
+      if (!supplyUrl) throw new Error("anam-avatar: set plugins.entries.anam-avatar.config.supplyUrl");
+      return supplyUrl;
+    };
+    const askSupply = async (url: string, body: unknown) => {
+      const { status, text } = await postJson(url, accessHeaders(), body);
+      if (status < 200 || status >= 300) throw new Error(`supply ${status}: ${text}`);
+      return JSON.parse(text) as unknown;
+    };
     const turns = createAgentTurns(api, (piece) => events.emit("reply_chunk", piece));
     return {
       reply: ({ text, persona, sessionKey, turnId }: { text: string; persona?: string; sessionKey?: string; turnId: string }) =>
@@ -169,12 +186,13 @@ const plugin = defineFeaturePlugin({
         return { personas };
       },
       async start_session({ persona }: { persona?: string }) {
-        const supplyUrl = config.supplyUrl ?? process.env.ANAM_SUPPLY_URL;
-        if (!supplyUrl) throw new Error("anam-avatar: set plugins.entries.anam-avatar.config.supplyUrl");
-        const { status, text } = await postJson(supplyUrl, accessHeaders(), { man: personaOf(persona).id });
-        if (status < 200 || status >= 300) throw new Error(`supply ${status}: ${text}`);
-        const { sessionToken, idleVideoUrl } = JSON.parse(text) as { sessionToken: string; idleVideoUrl?: string | null };
+        const answer = await askSupply(supplyAddress(), { man: personaOf(persona).id });
+        const { sessionToken, idleVideoUrl } = answer as { sessionToken: string; idleVideoUrl?: string | null };
         return { sessionToken, ...(idleVideoUrl ? { idleVideoUrl } : {}) };
+      },
+      async end_session({ sessionId }: { sessionId: string }) {
+        const { ended } = await askSupply(endUrlOf(supplyAddress()), { sessionId }) as { ended: boolean };
+        return { ended };
       },
     };
   },
