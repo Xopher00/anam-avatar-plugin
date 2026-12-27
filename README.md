@@ -74,7 +74,7 @@ The plugin asks the supply:
 
 | Request | Sends | Gets |
 |---|---|---|
-| `POST /session` | `persona` | `sessionToken`, `idleVideoUrl`, `faceState` |
+| `POST /session` | `persona`, `orientation` | `sessionToken`, `idleVideoUrl`, `faceState` |
 | `POST /session/end` | `sessionId` | `ended` |
 | `GET /personas` | | `personas` |
 | `POST /personas`, `PATCH /personas/<id>` | `caller`, `fields` | `persona` |

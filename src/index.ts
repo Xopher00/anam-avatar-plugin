@@ -188,8 +188,8 @@ const plugin = defineFeaturePlugin({
           voices: voices.map(({ id, displayName, sampleUrl }) => ({ id, name: displayName ?? id, ...(sampleUrl ? { sampleUrl } : {}) })),
         };
       },
-      async start_session({ persona }: { persona: string }) {
-        const answer = await askSupply("POST", "/session", { persona });
+      async start_session(input: { persona: string; orientation: "portrait" | "landscape" }) {
+        const answer = await askSupply("POST", "/session", input);
         const { sessionToken, idleVideoUrl, faceState } = answer as
           { sessionToken: string; idleVideoUrl?: string | null; faceState?: string };
         return { sessionToken, ...(idleVideoUrl ? { idleVideoUrl } : {}), ...(faceState ? { faceState } : {}) };
