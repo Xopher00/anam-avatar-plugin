@@ -1,8 +1,7 @@
-import { defineControlUiPlugin } from "openclaw/plugin-sdk/control-ui";
+import { defineControlUiPlugin, type ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { createFeatureClient } from "openclaw/plugin-sdk/feature-contract";
 import { contract } from "./contract.js";
-import { CallSession, type CallState, type FrameMessage, type Persona } from "./call-session.js";
-import type { Clock } from "./call-logic.js";
+import { CallSession, type CallState, type ChatEvent, type Clock, type FrameMessage, type Persona } from "./call-session.js";
 import { VERSION } from "./version.js";
 import "./control-ui.css";
 
@@ -91,8 +90,6 @@ function bindMute(mute: HTMLButtonElement, setMuted: (muted: boolean) => void) {
   };
 }
 
-type FeatureHost =Parameters<typeof createFeatureClient>[1];
-
 function bindTyper(typer: HTMLFormElement, input: HTMLInputElement, type: (text: string) => void) {
   typer.onsubmit = (event) => {
     event.preventDefault();
@@ -132,15 +129,39 @@ function linkFrame(
   };
 }
 
+/** The conversation as OpenClaw's own chat has it. The key can change with the persona. */
+function linkChat(host: ControlUiHost, keyOf: () => string, onEvent: (event: ChatEvent) => void) {
+  const subscriptionId = `anam-avatar-${crypto.randomUUID()}`;
+  const stopEvents = host.onEvent("chat", (payload) => {
+    const event = payload as ChatEvent & { sessionKey: string };
+    if (event.sessionKey === keyOf()) onEvent(event);
+  });
+  return {
+    async send(runId: string, message: string) {
+      const sessionKey = keyOf();
+      // Every time, because a reconnect to the gateway drops the subscription.
+      await host.request("sessions.messages.subscribe", { key: sessionKey, subscriptionId });
+      await host.request("chat.send", { sessionKey, message, idempotencyKey: runId });
+    },
+    stop: () => host.request("chat.abort", { sessionKey: keyOf() }),
+    dispose() {
+      stopEvents();
+      host.request("sessions.messages.unsubscribe", { key: keyOf(), subscriptionId })
+        .catch((error) => log(`chat not unsubscribed: ${String(error)}`));
+    },
+  };
+}
+
 // Kept out of the page's address, because a reload must not start a call.
 let callRequested = false;
 
-// Without a sessionKey (the sidebar page) voice turns run in the
-// agent's main session.
-function mountCall(container: HTMLElement, host: FeatureHost, sessionKey: string | undefined, startAtOnce: boolean) {
+function mountCall(container: HTMLElement, host: ControlUiHost, chatKey: string | undefined, startAtOnce: boolean) {
   const feature = createFeatureClient(contract, host);
   const ui = buildStage();
-  let persona: Persona = { id: "main", label: "Lucien" };
+  let persona: Persona = { id: "main", label: "Lucien", agentId: "main" };
+  // The sidebar page belongs to no chat.
+  const sessionKeyOf = () => chatKey ?? `agent:${persona.agentId}:main`;
+  const chat = linkChat(host, sessionKeyOf, (event) => session.chatEvent(event));
   let chips: HTMLButtonElement[] = [];
   let notReady = "The call window is not ready yet.";
 
@@ -160,11 +181,10 @@ function mountCall(container: HTMLElement, host: FeatureHost, sessionKey: string
     endSession: async (sessionId) => {
       await feature.invoke("end_session", { sessionId });
     },
-    reply: ({ text, turnId }) => feature.invoke("reply", { text, turnId, persona: persona.id, sessionKey }),
-    steer: (input) => feature.invoke("steer", input),
-    interrupt: (turnId) => feature.invoke("interrupt", { turnId }),
+    send: chat.send,
+    stopAgent: chat.stop,
     record: (record) => {
-      feature.invoke("handover", { ...record, persona: persona.id, sessionKey }).catch((error) => {
+      feature.invoke("handover", { ...record, label: persona.label, sessionKey: sessionKeyOf() }).catch((error) => {
         ui.caption.textContent = `Call record failed: ${String(error)}`;
       });
     },
@@ -201,10 +221,9 @@ function mountCall(container: HTMLElement, host: FeatureHost, sessionKey: string
   };
   bindTyper(ui.typer, ui.input, (text) => session.type(text));
 
-  const stopPieces = feature.on("reply_chunk", (piece) => session.replyPiece(piece));
   const frame = linkFrame(ui.frame, {
     ready: () => {
-      session.frameReady();
+      session.showIdleVideo();
       startIfRequested();
     },
     outdated: () => {
@@ -228,7 +247,7 @@ function mountCall(container: HTMLElement, host: FeatureHost, sessionKey: string
     dispose: () => {
       session.end("panel closed");
       frame.dispose();
-      if (typeof stopPieces === "function") stopPieces();
+      chat.dispose();
       ui.stage.remove();
     },
   };
@@ -236,7 +255,7 @@ function mountCall(container: HTMLElement, host: FeatureHost, sessionKey: string
 
 // A mount that throws must say so in the tab, not leave it empty:
 // the owner may be on a phone with no console to read.
-function mount(container: HTMLElement, context: { host: FeatureHost; reportError?: (error: unknown) => void }, sessionKey?: string) {
+function mount(container: HTMLElement, context: { host: ControlUiHost; reportError?: (error: unknown) => void }, sessionKey?: string) {
   const startAtOnce = callRequested;
   callRequested = false;
   try {
