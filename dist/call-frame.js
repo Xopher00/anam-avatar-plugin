@@ -6402,6 +6402,7 @@
   };
 
   // src/call-logic.ts
+  var STREAM_GAP_MS = 12e3;
   function joinPiece(before = "", piece = "") {
     return piece.startsWith(before) ? piece : before + piece;
   }
@@ -6411,78 +6412,58 @@
     return `${String(e?.message ?? error)}${cause ? ` (${JSON.stringify(cause)})` : ""}`;
   }
   function createFrameController(deps) {
+    const now = deps.now ?? Date.now;
     let client = null;
-    let session = 0;
     let startCount = 0;
     let listeners = [];
-    const openStreams = /* @__PURE__ */ new Map();
-    const turnOfStream = /* @__PURE__ */ new Map();
+    let stream;
+    let lastTextAt = 0;
+    let answer = 0;
+    let interruptedAnswer;
     async function teardown() {
       const old = client;
-      const oldListeners = listeners;
+      for (const [event, cb] of listeners) old?.removeListener(event, cb);
       client = null;
       listeners = [];
-      openStreams.clear();
-      turnOfStream.clear();
-      if (!old) return;
-      for (const [event, cb] of oldListeners) old.removeListener(event, cb);
-      await old.stopStreaming().catch(() => {
+      stream = void 0;
+      await old?.stopStreaming().catch(() => {
       });
     }
-    function dropStream(correlationId, type, post) {
-      const turnId = turnOfStream.get(correlationId);
-      if (!turnId) return;
-      if (openStreams.get(turnId)?.getCorrelationId() === correlationId) openStreams.delete(turnId);
-      post({ type, turnId });
-    }
     function subscribe(target, post) {
-      const forwarded = /* @__PURE__ */ new Set();
-      const partialUser = /* @__PURE__ */ new Map();
-      const forwardUser = (id, text) => {
-        if (forwarded.has(id)) return;
-        forwarded.add(id);
-        post({ type: "anam:user", text });
-      };
       const listen = (event, cb) => {
         listeners.push([event, cb]);
         target.addListener(event, cb);
       };
+      const forwarded = /* @__PURE__ */ new Set();
       const ev = deps.events;
       listen(ev.MESSAGE_HISTORY_UPDATED, (messages) => {
-        const last = messages[messages.length - 1];
-        post({ type: "anam:history", lastRole: last?.role });
+        post({ type: "anam:message-done" });
         const texts = /* @__PURE__ */ new Map();
         for (const { id, role, content } of messages) {
-          if (role === "user") texts.set(id, joinPiece(texts.get(id), content));
+          if (role === "user" && !forwarded.has(id)) texts.set(id, joinPiece(texts.get(id), content));
         }
-        for (const [id, text] of texts) forwardUser(id, text);
-      });
-      listen(ev.MESSAGE_STREAM_EVENT_RECEIVED, ({ id, role, content, endOfSpeech }) => {
-        if (role !== "user") return;
-        const text = joinPiece(partialUser.get(id), content);
-        partialUser.set(id, text);
-        if (!endOfSpeech) return;
-        partialUser.delete(id);
-        if (text) forwardUser(id, text);
+        for (const [id, text] of texts) {
+          forwarded.add(id);
+          if (text.trim()) post({ type: "anam:user", text: text.trim() });
+        }
       });
       listen(ev.SESSION_READY, (sessionId) => post({ type: "anam:connected", sessionId }));
-      listen(ev.CONNECTION_CLOSED, (reason, details) => post({ type: "anam:ended", reason, details }));
+      listen(ev.CONNECTION_CLOSED, (reason, details) => post({ type: "anam:closed", reason: details ? `${reason}: ${details}` : reason }));
       listen(ev.USER_SPEECH_STARTED, () => post({ type: "anam:speech-started" }));
-      listen(ev.USER_SPEECH_ENDED, () => post({ type: "anam:speech-ended" }));
-      listen(ev.TALK_STREAM_INTERRUPTED, (correlationId) => dropStream(correlationId, "anam:interrupted", post));
-      listen(ev.MESSAGE_DELIVERY_FAILED, (failure) => dropStream(failure.correlationId, "anam:delivery-failed", post));
+      listen(ev.TALK_STREAM_INTERRUPTED, () => {
+        interruptedAnswer = answer;
+      });
+      listen(ev.MESSAGE_DELIVERY_FAILED, () => post({ type: "anam:not-delivered" }));
     }
-    async function start(command) {
+    async function start({ token = "", session, muted }) {
       const mine = ++startCount;
       await teardown();
       if (mine !== startCount) return;
-      session = command.session ?? 0;
-      const own = session;
-      const post = (message) => deps.post({ ...message, session: own });
+      const post = (message) => deps.post({ ...message, session });
       try {
-        const next = deps.createClient(command.token);
+        const next = deps.createClient(token);
         client = next;
-        if (command.muted) next.muteInputAudio();
+        if (muted) next.muteInputAudio();
         subscribe(next, post);
         await next.streamToVideoElement(deps.videoId);
         if (mine !== startCount) await next.stopStreaming().catch(() => {
@@ -6491,60 +6472,43 @@
         if (mine === startCount) post({ type: "anam:error", message: errorText(error) });
       }
     }
-    async function say(turnId, text) {
-      const own = session;
-      try {
-        if (!client) throw new Error("no session");
-        let stream = openStreams.get(turnId);
-        if (!stream?.isActive()) {
-          stream = client.createTalkMessageStream();
-          openStreams.set(turnId, stream);
-          turnOfStream.set(stream.getCorrelationId(), turnId);
-        }
-        await stream.streamMessageChunk(text, false);
-        deps.post({ type: "anam:talk-sent", turnId, session: own });
-      } catch (error) {
-        openStreams.delete(turnId);
-        deps.post({ type: "anam:delivery-failed", turnId, message: errorText(error), session: own });
+    async function talk(command) {
+      if (!client || command.answer === interruptedAnswer) return;
+      answer = command.answer ?? 0;
+      if (command.text) {
+        const old = stream;
+        const usable = old?.isActive() && now() - lastTextAt < STREAM_GAP_MS;
+        const current = usable ? old : client.createTalkMessageStream();
+        stream = current;
+        lastTextAt = now();
+        if (!usable && old?.isActive()) await old.endMessage();
+        await current.streamMessageChunk(command.text, false);
       }
-    }
-    async function endSpeech(turnId) {
-      const stream = openStreams.get(turnId);
-      openStreams.delete(turnId);
-      if (stream?.isActive()) await stream.endMessage();
+      if (command.end && stream?.isActive()) await stream.endMessage();
     }
     async function handle(command) {
       switch (command.type) {
         case "anam:start":
-          if (command.token) await start(command);
-          break;
-        case "anam:talk-chunk":
-          if (command.turnId && command.text) await say(command.turnId, command.text);
-          break;
-        case "anam:talk-end":
-          if (command.turnId) await endSpeech(command.turnId);
-          break;
+          return start(command);
+        case "anam:talk":
+          return talk(command);
         case "anam:interrupt":
-          openStreams.clear();
-          client?.interruptPersona();
-          break;
+          interruptedAnswer = answer;
+          return client?.interruptPersona();
         case "anam:mute":
-          client?.muteInputAudio();
-          break;
+          return client?.muteInputAudio();
         case "anam:unmute":
-          client?.unmuteInputAudio();
-          break;
+          return client?.unmuteInputAudio();
         case "anam:stop":
           startCount++;
-          await teardown();
-          break;
+          return teardown();
       }
     }
     return { handle };
   }
 
   // src/version.ts
-  var VERSION = "0.3.14-6435e55";
+  var VERSION = "0.4.0-9b8155b";
 
   // src/call-frame.ts
   var COVER = "position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .2s;pointer-events:none";

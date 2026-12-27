@@ -117,14 +117,38 @@ function linkFrame(frame, on) {
         dispose: () => window.removeEventListener("message", onMessage),
     };
 }
+/** The conversation as OpenClaw's own chat has it. The key can change with the persona. */
+function linkChat(host, keyOf, onEvent) {
+    const subscriptionId = `anam-avatar-${crypto.randomUUID()}`;
+    const stopEvents = host.onEvent("chat", (payload) => {
+        const event = payload;
+        if (event.sessionKey === keyOf())
+            onEvent(event);
+    });
+    return {
+        async send(runId, message) {
+            const sessionKey = keyOf();
+            // Every time, because a reconnect to the gateway drops the subscription.
+            await host.request("sessions.messages.subscribe", { key: sessionKey, subscriptionId });
+            await host.request("chat.send", { sessionKey, message, idempotencyKey: runId });
+        },
+        stop: () => host.request("chat.abort", { sessionKey: keyOf() }),
+        dispose() {
+            stopEvents();
+            host.request("sessions.messages.unsubscribe", { key: keyOf(), subscriptionId })
+                .catch((error) => log(`chat not unsubscribed: ${String(error)}`));
+        },
+    };
+}
 // Kept out of the page's address, because a reload must not start a call.
 let callRequested = false;
-// Without a sessionKey (the sidebar page) voice turns run in the
-// agent's main session.
-function mountCall(container, host, sessionKey, startAtOnce) {
+function mountCall(container, host, chatKey, startAtOnce) {
     const feature = createFeatureClient(contract, host);
     const ui = buildStage();
-    let persona = { id: "main", label: "the persona" };
+    let persona = { id: "main", label: "the persona", agentId: "main" };
+    // The sidebar page belongs to no chat.
+    const sessionKeyOf = () => chatKey ?? `agent:${persona.agentId}:main`;
+    const chat = linkChat(host, sessionKeyOf, (event) => session.chatEvent(event));
     let chips = [];
     let notReady = "The call window is not ready yet.";
     const onState = (state) => {
@@ -144,11 +168,10 @@ function mountCall(container, host, sessionKey, startAtOnce) {
         endSession: async (sessionId) => {
             await feature.invoke("end_session", { sessionId });
         },
-        reply: ({ text, turnId }) => feature.invoke("reply", { text, turnId, persona: persona.id, sessionKey }),
-        steer: (input) => feature.invoke("steer", input),
-        interrupt: (turnId) => feature.invoke("interrupt", { turnId }),
+        send: chat.send,
+        stopAgent: chat.stop,
         record: (record) => {
-            feature.invoke("handover", { ...record, persona: persona.id, sessionKey }).catch((error) => {
+            feature.invoke("handover", { ...record, label: persona.label, sessionKey: sessionKeyOf() }).catch((error) => {
                 ui.caption.textContent = `Call record failed: ${String(error)}`;
             });
         },
@@ -186,10 +209,9 @@ function mountCall(container, host, sessionKey, startAtOnce) {
             ui.caption.textContent = notReady;
     };
     bindTyper(ui.typer, ui.input, (text) => session.type(text));
-    const stopPieces = feature.on("reply_chunk", (piece) => session.replyPiece(piece));
     const frame = linkFrame(ui.frame, {
         ready: () => {
-            session.frameReady();
+            session.showIdleVideo();
             startIfRequested();
         },
         outdated: () => {
@@ -208,8 +230,7 @@ function mountCall(container, host, sessionKey, startAtOnce) {
         dispose: () => {
             session.end("panel closed");
             frame.dispose();
-            if (typeof stopPieces === "function")
-                stopPieces();
+            chat.dispose();
             ui.stage.remove();
         },
     };

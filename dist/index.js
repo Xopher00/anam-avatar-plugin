@@ -6,7 +6,6 @@ import { fileURLToPath } from "node:url";
 import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
 import { getToolPluginMetadata } from "openclaw/plugin-sdk/tool-plugin";
 import { Type } from "typebox";
-import { createAgentTurns, sessionKeyOf } from "./agent-turns.js";
 import { formatDuration } from "./call-logic.js";
 import { contract } from "./contract.js";
 import { VERSION } from "./version.js";
@@ -32,18 +31,17 @@ const CALL_CSP = [
     "frame-ancestors 'self'",
 ].join("; ");
 // What was said is not repeated here: every voice turn is already in the chat.
-function recordText(label, input) {
+function recordText(input) {
     if (input.kind === "start")
-        return `Video call with ${label} started.`;
+        return `Video call with ${input.label} started.`;
     const ids = input.anamSessionIds ?? [];
-    const replies = (input.replyMs ?? []).map((ms) => `${(ms / 1000).toFixed(1)}s`);
-    return `Video call with ${label} ended after ${formatDuration(input.durationSec ?? 0)} (${input.reason ?? "unknown"}).` +
-        (ids.length ? ` Anam session${ids.length > 1 ? "s" : ""}: ${ids.join(", ")}.` : "") +
-        // Timings ride the handover record that already lands in the
-        // chat, so nobody has to eyeball the status line mid-call.
-        (replies.length ? ` Reply times, speech end to first audio sent: ${replies.join(", ")}.` : "");
+    return `Video call with ${input.label} ended after ${formatDuration(input.durationSec ?? 0)} (${input.reason ?? "unknown"}).` +
+        (ids.length ? ` Anam session${ids.length > 1 ? "s" : ""}: ${ids.join(", ")}.` : "");
 }
-async function appendToChat(api, agentId, sessionKey, type, text) {
+async function appendToChat(api, sessionKey, type, text) {
+    const agentId = /^agent:([^:]+):/.exec(sessionKey)?.[1];
+    if (!agentId)
+        throw new Error(`anam-avatar: ${sessionKey} names no agent`);
     const generation = await api.runtime.system.captureSessionGeneration({ agentId, sessionKey });
     if (!generation)
         throw new Error(`anam-avatar: no session found for ${sessionKey}`);
@@ -137,7 +135,7 @@ const plugin = defineFeaturePlugin({
     contract,
     name: "Anam Avatar",
     description: "Anam face layer for OpenClaw, client-side brain.",
-    setup(api, events) {
+    setup(api) {
         const config = (api.pluginConfig ??
             api.config
                 ?.plugins?.entries?.["anam-avatar"]?.config ??
@@ -157,15 +155,10 @@ const plugin = defineFeaturePlugin({
                 throw new Error(refusalText(status, text));
             return JSON.parse(text);
         };
-        const turns = createAgentTurns(api, (piece) => events.emit("reply_chunk", piece));
         return {
-            reply: ({ text, persona, sessionKey, turnId }) => turns.reply({ turnId, text, sessionKey, agentId: personaOf(persona).agentId }),
-            steer: (input) => turns.steer(input),
-            interrupt: (input) => turns.interrupt(input),
             async handover(input) {
-                const { label, agentId } = personaOf(input.persona);
                 const type = input.kind === "start" ? "call-started" : "call-ended";
-                await appendToChat(api, agentId, sessionKeyOf(agentId, input.sessionKey), type, recordText(label, input));
+                await appendToChat(api, input.sessionKey, type, recordText(input));
                 return { recorded: true };
             },
             async personas() {
