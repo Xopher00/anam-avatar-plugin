@@ -23,9 +23,9 @@ const token = ["e30", Buffer.from("{}").toString("base64"), "x"].join(".");
 const PAGE = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/panel.css"><body><script type="module">
 import plugin from "/panel.js";
 const view = location.hash.slice(1);
-const answers = { personas: { personas: [{ id: "main", label: "main" }] }, start_session: { sessionToken: "${token}" } };
+const answers = { personas: { personas: [{ id: "main", label: "main", agentId: "main", enabled: true, locked: false }] }, start_session: { sessionToken: "${token}" } };
 const client = { on: () => () => {}, invoke: async (operation) => answers[operation] ?? {} };
-const host = { client, onEvent: () => () => {}, request: async () => ({}) };
+const host = { client, onEvent: () => () => {}, request: async () => ({}), agents: { rows: [{ id: "main" }] } };
 const pages = {};
 const add = (tag, style = "") => document.body.appendChild(Object.assign(document.createElement(tag), { style }));
 plugin.activate({

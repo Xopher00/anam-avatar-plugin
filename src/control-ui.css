@@ -10,6 +10,21 @@
 .anam-personas button {padding: 8px 16px; border-radius: 999px; border: 1px solid rgba(255,255,255,.35); background: rgba(0,0,0,.35); color: #f5f5f7; font: inherit; text-transform: capitalize; cursor: pointer; backdrop-filter: blur(8px); }
 .anam-personas button[aria-pressed="true"] { background: #f5f5f7; color: #101014; border-color: #f5f5f7; font-weight: 600; }
 .anam-personas button:disabled { opacity: .45; cursor: default; }
+.anam-form { position: absolute; inset: 0; z-index: 1; overflow: auto; display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 24px 20px; background: #18181c; font-size: 15px; }
+.anam-form > * { width: min(560px, 100%); box-sizing: border-box; }
+.anam-form h2 { margin: 0; font-size: 20px; }
+.anam-field { display: grid; gap: 6px; }
+.anam-field input, .anam-field select, .anam-field textarea { box-sizing: border-box; width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid rgba(255,255,255,.3); background: #101014; color: #f5f5f7; font: inherit; font-size: 16px; }
+.anam-field textarea { min-height: 72px; resize: vertical; }
+.anam-field input[type="checkbox"] { width: 20px; height: 20px; }
+.anam-field :disabled { opacity: .4; }
+.anam-form button { padding: 10px 20px; border-radius: 999px; border: 1px solid rgba(255,255,255,.35); background: transparent; color: #f5f5f7; font: inherit; cursor: pointer; }
+.anam-form .anam-save { background: #f5f5f7; color: #101014; font-weight: 600; }
+.anam-form button:disabled { opacity: .5; cursor: default; }
+.anam-note { font-size: 14px; opacity: .8; }
+.anam-note:empty { display: none; }
+.anam-sample { color: #9ecbff; }
+.anam-sample[hidden] { display: none; }
 .anam-call { width: 68px; height: 68px; border-radius: 50%; border: 0; font-size: 26px; cursor: pointer; background: #22c55e; color: #fff; box-shadow: 0 8px 24px rgba(0,0,0,.45); }
 .anam-call.end { background: #ef4444; transform: rotate(135deg); }
 .anam-call:disabled { opacity: .5; cursor: default; }

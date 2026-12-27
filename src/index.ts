@@ -9,21 +9,12 @@ import { getToolPluginMetadata } from "openclaw/plugin-sdk/tool-plugin";
 import { Type, type Static } from "typebox";
 import { formatDuration } from "./call-logic.js";
 import { contract } from "./contract.js";
+import { SAVE_PERSONA, fromSupply, toSupply, type SavePersona, type SupplyPersona } from "./personas.js";
 import { VERSION } from "./version.js";
 
-/** `id` names the face and voice at the supply, `agentId` the OpenClaw agent that answers. */
-const Persona = Type.Object(
-  { id: Type.String(), label: Type.String(), agentId: Type.String() },
-  { additionalProperties: false },
-);
-const PluginConfig = Type.Object(
-  { supplyUrl: Type.Optional(Type.String({ format: "uri" })), personas: Type.Optional(Type.Array(Persona)) },
-  { additionalProperties: false },
-);
-type Persona = Static<typeof Persona>;
+// Not closed: the gateway refuses to load a plugin when its settings hold an unknown name.
+const PluginConfig = Type.Object({ supplyUrl: Type.Optional(Type.String({ format: "uri" })) });
 type PluginConfig = Static<typeof PluginConfig>;
-// One entry: placeholders that all answer as main are worse than no picker.
-const DEFAULT_PERSONAS: Persona[] = [{ id: "main", label: "Lucien", agentId: "main" }];
 
 const CALL_HTML = `<!doctype html>
 <html><head><meta charset="utf-8"><title>Anam call</title></head>
@@ -84,12 +75,15 @@ async function appendToChat(api: OpenClawPluginApi, sessionKey: string, type: st
 // process never completed receiving the response (30 s timeout).
 // Cause inside the gateway is unproven; https.request completes.
 // Do not swap back without a live call proving fetch completes.
-function postJson(url: string, headers: Record<string, string>, body: unknown): Promise<{ status: number; text: string }> {
-  const payload = JSON.stringify(body);
+function requestJson(method: string, url: URL, body?: unknown): Promise<{ status: number; text: string }> {
+  const payload = body === undefined ? "" : JSON.stringify(body);
   return new Promise((resolve, reject) => {
     const request = httpsRequest(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload), ...headers },
+      method,
+      headers: {
+        ...(payload ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload) } : {}),
+        ...accessHeaders(),
+      },
       timeout: 30_000,
     }, (response) => {
       const chunks: Buffer[] = [];
@@ -98,7 +92,7 @@ function postJson(url: string, headers: Record<string, string>, body: unknown): 
     });
     request.on("timeout", () => request.destroy(new Error("timeout after 30s")));
     request.on("error", (error: NodeJS.ErrnoException) =>
-      reject(new Error(`supply request to ${new URL(url).host} failed: ${error.code ?? ""} ${error.message}`)));
+      reject(new Error(`supply request to ${url.host} failed: ${error.code ?? ""} ${error.message}`)));
     request.end(payload);
   });
 }
@@ -116,15 +110,7 @@ function refusalText(status: number, text: string): string {
     // Cloudflare answers with a page, not JSON, when the relay itself is down.
     message = undefined;
   }
-  if (typeof message !== "string" || !message) return `supply ${status}: ${text.slice(0, 300)}`;
-  return status === 404 ? message : `supply ${status}: ${message}`;
-}
-
-// The end route sits below the session route.
-function endUrlOf(supplyUrl: string): string {
-  const url = new URL(supplyUrl);
-  url.pathname = url.pathname.replace(/\/?$/, "/end");
-  return url.href;
+  return typeof message === "string" && message ? message : `supply ${status}: ${text.slice(0, 300)}`;
 }
 
 function registerCallPage(api: OpenClawPluginApi) {
@@ -163,19 +149,28 @@ const plugin = defineFeaturePlugin({
       (api.config as { plugins?: { entries?: Record<string, { config?: PluginConfig }> } })
         ?.plugins?.entries?.["anam-avatar"]?.config ??
       {}) as PluginConfig;
-    const personas = config.personas?.length ? config.personas : DEFAULT_PERSONAS;
-    const personaOf = (id?: string) => personas.find((p) => p.id === id) ?? personas[0];
     registerCallPage(api);
-    const supplyAddress = () => {
+    const askSupply = async (method: string, path: string, body?: unknown) => {
       const supplyUrl = config.supplyUrl ?? process.env.ANAM_SUPPLY_URL;
       if (!supplyUrl) throw new Error("anam-avatar: set plugins.entries.anam-avatar.config.supplyUrl");
-      return supplyUrl;
-    };
-    const askSupply = async (url: string, body: unknown) => {
-      const { status, text } = await postJson(url, accessHeaders(), body);
+      const { status, text } = await requestJson(method, new URL(path, supplyUrl), body);
       if (status < 200 || status >= 300) throw new Error(refusalText(status, text));
       return JSON.parse(text) as unknown;
     };
+    // A picture is too long for OpenClaw's standard plugin actions.
+    api.registerGatewayMethod(SAVE_PERSONA, async ({ params, respond }) => {
+      try {
+        const { id, create, fields } = params as Partial<SavePersona>;
+        if (!id || !fields) throw new Error("a persona needs an id and fields");
+        const caller = { owner: true };
+        const { persona } = await (create
+          ? askSupply("POST", "/personas", { caller, fields: { id, ...toSupply(fields) } })
+          : askSupply("PATCH", `/personas/${encodeURIComponent(id)}`, { caller, fields: toSupply(fields) })) as { persona: SupplyPersona };
+        respond(true, fromSupply(persona));
+      } catch (error) {
+        respond(false, undefined, { code: "INVALID_REQUEST", message: error instanceof Error ? error.message : String(error) });
+      }
+    }, { scope: "operator.write" });
     return {
       async handover(input: CallRecord) {
         const type = input.kind === "start" ? "call-started" : "call-ended";
@@ -183,16 +178,24 @@ const plugin = defineFeaturePlugin({
         return { recorded: true };
       },
       async personas() {
-        return { personas };
+        const { personas } = await askSupply("GET", "/personas") as { personas: SupplyPersona[] };
+        return { personas: personas.map(fromSupply) };
       },
-      async start_session({ persona }: { persona?: string }) {
-        const answer = await askSupply(supplyAddress(), { persona: personaOf(persona).id });
+      async voices({ search }: { search: string }) {
+        const { voices } = await askSupply("GET", `/voices?${new URLSearchParams(search ? { search } : {})}`) as
+          { voices: Array<{ id: string; displayName?: string; sampleUrl?: string }> };
+        return {
+          voices: voices.map(({ id, displayName, sampleUrl }) => ({ id, name: displayName ?? id, ...(sampleUrl ? { sampleUrl } : {}) })),
+        };
+      },
+      async start_session({ persona }: { persona: string }) {
+        const answer = await askSupply("POST", "/session", { persona });
         const { sessionToken, idleVideoUrl, faceState } = answer as
           { sessionToken: string; idleVideoUrl?: string | null; faceState?: string };
         return { sessionToken, ...(idleVideoUrl ? { idleVideoUrl } : {}), ...(faceState ? { faceState } : {}) };
       },
       async end_session({ sessionId }: { sessionId: string }) {
-        const { ended } = await askSupply(endUrlOf(supplyAddress()), { sessionId }) as { ended: boolean };
+        const { ended } = await askSupply("POST", "/session/end", { sessionId }) as { ended: boolean };
         return { ended };
       },
     };
