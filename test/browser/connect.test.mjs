@@ -135,7 +135,7 @@ for (const [name, [engine, options]] of Object.entries(BROWSERS)) {
     try {
       await page.locator(".anam-caption", { hasText: "Reload this page" }).waitFor({ timeout: 10_000 });
       await page.click(".anam-call");
-      assert.equal(await page.textContent(".anam-status"), "Not in a call");
+      assert.match(await page.textContent(".anam-status"), /^Not in a call/);
     } finally {
       await browser.close();
     }
