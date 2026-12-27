@@ -25,6 +25,14 @@ const client = { on: () => () => {}, invoke: async (operation) => answers[operat
 plugin.activate({ ui: { registerNavigation() {}, registerPanel() {}, registerAction() {},
   registerPage: (page) => page.mount(document.body, { host: { client } }) } });
 </script>`;
+// A host the panel cannot use, as after an update leaves a stale page:
+// mounting fails before anything is drawn.
+const BROKEN_PAGE = `<!doctype html><meta charset="utf-8"><body><script type="module">
+import plugin from "/panel.js";
+plugin.activate({ ui: { registerNavigation() {}, registerPanel() {}, registerAction() {},
+  registerPage: (page) => page.mount(document.body, { host: {},
+    reportError: (error) => { window.__reported = String(error?.message ?? error); } }) } });
+</script>`;
 
 const close = [];
 const files = {};
@@ -96,11 +104,11 @@ before(async () => {
 });
 after(() => { for (const stop of close) stop(); });
 
-async function openPanel(engine, options, callPage) {
+async function openPanel(engine, options, callPage, pageHtml = PAGE) {
   const port = await listen(createSite((request, response) => {
     const path = request.url.split("?")[0];
     const send = (type, body, headers = {}) => { response.writeHead(200, { "Content-Type": type, ...headers }); response.end(body); };
-    if (path === "/") send("text/html", PAGE);
+    if (path === "/") send("text/html", pageHtml);
     else if (path === "/panel.js") send("text/javascript", files.panel);
     else if (path === "/plugins/anam-avatar/call") send("text/html", '<!doctype html><meta charset="utf-8"><body><script src="/bundle.js"></script>', { "Content-Security-Policy": csp });
     else if (path === "/bundle.js") send("text/javascript", callPage);
@@ -141,3 +149,14 @@ for (const [name, [engine, options]] of Object.entries(BROWSERS)) {
     }
   });
 }
+
+test("a panel that cannot start says so and reports the error", { timeout: 45_000 }, async () => {
+  const [engine, options] = BROWSERS.chromium;
+  const { browser, page } = await openPanel(engine, options, files.callPage, BROKEN_PAGE);
+  try {
+    await page.locator(".anam-mount-error", { hasText: "could not start" }).waitFor({ timeout: 10_000 });
+    assert.match(await page.evaluate(() => window.__reported ?? ""), /on|undefined/);
+  } finally {
+    await browser.close();
+  }
+});
