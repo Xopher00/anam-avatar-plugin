@@ -33,19 +33,24 @@ function fakeClock() {
 }
 
 // `reply` gets the turn and answers when the test says so.
-function rig({ connect = true, mintToken, steer = async () => ({ accepted: true, part: 1 }) } = {}) {
+function rig({ connect = true, mintToken, endSession = async () => {}, steer = async () => ({ accepted: true, part: 1 }) } = {}) {
   const steers = [];
   const clock = fakeClock();
   const sent = [];
   const records = [];
   const turns = [];
   const interrupts = [];
+  const ended = [];
   let mints = 0;
   let status = "";
   const session = new CallSession({
     clock,
     toFrame: (m) => sent.push(m),
     mint: async () => { mints++; return mintToken ? mintToken(mints) : { sessionToken: `tok${mints}` }; },
+    endSession: (sessionId) => {
+      ended.push({ sessionId, startsBefore: sent.filter((m) => m.type === "anam:start").length });
+      return endSession(sessionId);
+    },
     reply: (input) => new Promise((resolve, reject) => turns.push({ ...input, resolve, reject })),
     steer: (input) => { steers.push(input.text); return steer(input); },
     interrupt: async (turnId) => {
@@ -60,7 +65,7 @@ function rig({ connect = true, mintToken, steer = async () => ({ accepted: true,
   const starts = () => sent.filter((m) => m.type === "anam:start");
   const frame = (type, extra = {}) => session.frameMessage({ type, session: starts().at(-1).session, ...extra });
   const h = {
-    clock, session, sent, records, turns, interrupts, steers, starts, frame,
+    clock, session, sent, records, turns, interrupts, steers, ended, starts, frame,
     piece: (text, part = 0, turn = turns.at(-1)) => session.replyPiece({ turnId: turn.turnId, text, part }),
     mints: () => mints,
     status: () => status,
@@ -355,6 +360,86 @@ test("five minutes of silence end the call; speech resets the clock", async () =
   await keepConnected(11_000);
   assert.equal(h.session.active, false);
   assert.equal(h.records.at(-1).reason, "idle");
+});
+
+const REFUSAL = 'Concurrency limit reached, please upgrade your plan ("Your organization has reached its concurrent session limit.")';
+
+test("a change of session ends the old one before the next starts", async () => {
+  const h = rig();
+  await h.call();
+  await h.clock.advance(150_100);
+  assert.deepEqual(h.ended, [{ sessionId: "s1", startsBefore: 1 }]);
+  assert.equal(h.starts().length, 2);
+  const types = h.sent.map((m) => m.type);
+  assert.ok(types.indexOf("anam:stop") < types.lastIndexOf("anam:start"));
+});
+
+test("a slow or failing end of session delays the next start by 5 s at most", async () => {
+  const slow = rig({ endSession: () => new Promise(() => {}) });
+  await slow.call();
+  await slow.clock.advance(150_000);
+  await slow.clock.advance(4_900);
+  assert.equal(slow.starts().length, 1);
+  await slow.clock.advance(100);
+  assert.equal(slow.starts().length, 2);
+  assert.equal(slow.session.active, true);
+  const failing = rig({ endSession: async () => { throw new Error("supply 502"); } });
+  await failing.call();
+  await failing.clock.advance(150_100);
+  assert.equal(failing.starts().length, 2);
+  assert.equal(failing.session.active, true);
+});
+
+test("a refused start during a change is tried again and not counted as a failure", async () => {
+  const h = rig();
+  await h.call();
+  await h.clock.advance(150_100);
+  h.frame("anam:error", { message: REFUSAL });
+  await h.clock.advance(2_900);
+  assert.equal(h.starts().length, 2);
+  assert.equal(h.status(), "One moment…");
+  await h.clock.advance(100);
+  assert.equal(h.starts().length, 3);
+  h.ready();
+  assert.equal(h.session.active, true);
+  await h.clock.advance(1_000);
+  h.frame("anam:ended", { reason: "CONNECTION_CLOSED_CODE_SERVER_CLOSED_CONNECTION" });
+  await settle();
+  assert.equal(h.session.active, true, "the refusal left the failure count at zero");
+});
+
+test("a refused start at the start of a call is tried again", async () => {
+  const h = rig({ connect: false });
+  await h.call();
+  h.frame("anam:error", { message: REFUSAL });
+  // Nothing more from the refused session counts.
+  h.frame("anam:ended", { reason: "CONNECTION_CLOSED_CODE_SERVER_CLOSED_CONNECTION" });
+  await h.clock.advance(3_000);
+  assert.equal(h.starts().length, 2);
+  h.ready();
+  assert.equal(h.session.active, true);
+  assert.equal(h.records.at(-1).kind, "start");
+});
+
+test("after three refused retries the call ends with the refusal as its reason", async () => {
+  const h = rig({ connect: false });
+  await h.call();
+  for (const wait of [3_000, 6_000, 10_000]) {
+    h.frame("anam:error", { message: REFUSAL });
+    await h.clock.advance(wait);
+  }
+  assert.equal(h.starts().length, 4);
+  assert.equal(h.session.active, true);
+  h.frame("anam:error", { message: REFUSAL });
+  assert.equal(h.session.active, false);
+  assert.equal(h.records.at(-1).reason, REFUSAL);
+});
+
+test("ending a call ends the current session at Anam", async () => {
+  const h = rig();
+  await h.call();
+  h.session.end("owner");
+  assert.deepEqual(h.ended.map((e) => e.sessionId), ["s1"]);
 });
 
 test("tags and voice ids split over pieces are never spoken", () => {
