@@ -31,12 +31,13 @@ function fakeClock() {
 
 function rig({ endSession = async () => {}, mint, send = async () => {} } = {}) {
   const clock = fakeClock();
-  const h = { clock, frame: [], said: [], stops: 0, records: [], ended: [], mints: 0, status: "", caption: "" };
+  const h = { clock, frame: [], said: [], stops: 0, records: [], ended: [], mints: 0, status: "", caption: "", orientation: "landscape", shapes: [] };
   h.starts = () => h.frame.filter((m) => m.type === "anam:start");
   h.session = new CallSession({
     clock,
     toFrame: (m) => h.frame.push(m),
-    mint: async () => { h.mints++; return mint ? mint(h.mints) : { sessionToken: `tok${h.mints}` }; },
+    mint: async (_persona, orientation) => { h.mints++; h.shapes.push(orientation); return mint ? mint(h.mints) : { sessionToken: `tok${h.mints}` }; },
+    orientation: () => h.orientation,
     endSession: (id) => { h.ended.push({ id, startsBefore: h.starts().length }); return endSession(id); },
     send: (runId, text) => { h.said.push({ runId, text }); return send(runId, text); },
     stopAgent: async () => { h.stops++; },
@@ -56,6 +57,15 @@ function rig({ endSession = async () => {}, mint, send = async () => {} } = {}) 
 }
 
 const REFUSAL = 'Concurrency limit reached, please upgrade your plan ("Your organization has reached its concurrent session limit.")';
+
+test("a screen turned before the call gets a token for its new shape", async () => {
+  const h = rig();
+  h.session.setPersona({ id: "main", label: "main", agentId: "main" });
+  h.orientation = "portrait";
+  await h.call();
+  assert.deepEqual(h.shapes, ["landscape", "portrait"]);
+  assert.equal(h.starts()[0].token, "tok2");
+});
 
 test("an answer is spoken as it is written, then ended", async () => {
   const h = rig();

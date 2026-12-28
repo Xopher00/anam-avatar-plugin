@@ -52,10 +52,13 @@ export interface FrameMessage {
   text?: string;
 }
 
+export type Orientation = "portrait" | "landscape";
+
 export interface CallDeps {
   clock: Clock;
   toFrame(message: Record<string, unknown>): void;
-  mint(personaId: string): Promise<SessionToken>;
+  mint(personaId: string, orientation: Orientation): Promise<SessionToken>;
+  orientation(): Orientation;
   endSession(sessionId: string): Promise<void>;
   /** `runId` comes back in the chat events that belong to these words. */
   send(runId: string, text: string): Promise<unknown>;
@@ -94,7 +97,7 @@ export class CallSession {
   private connected = false;
   private since = 0;
   private refusals = 0;
-  private held: { persona: string; at: number; token: Promise<SessionToken> } | undefined;
+  private held: { persona: string; orientation: Orientation; at: number; token: Promise<SessionToken> } | undefined;
   private idleVideoUrl: string | undefined;
   /** The session Anam still counts, until it is ended there. */
   private anamSessionId = "";
@@ -323,7 +326,8 @@ export class CallSession {
   }
 
   private mint() {
-    const token = this.deps.mint(this.persona.id);
+    const orientation = this.deps.orientation();
+    const token = this.deps.mint(this.persona.id, orientation);
     token.then(
       ({ idleVideoUrl, faceState }) => {
         this.idleVideoUrl = idleVideoUrl;
@@ -336,13 +340,15 @@ export class CallSession {
         if (!this.active) this.deps.onCaption(messageOf(error));
       },
     );
-    return { persona: this.persona.id, at: this.deps.clock.now(), token };
+    return { persona: this.persona.id, orientation, at: this.deps.clock.now(), token };
   }
 
   private async takeToken(): Promise<SessionToken> {
     const { held } = this;
     this.held = undefined;
-    if (held?.persona === this.persona.id && this.deps.clock.now() - held.at < TOKEN_MAX_AGE_MS) {
+    // A token fixes the picture's shape, so one for another shape is dropped.
+    if (held?.persona === this.persona.id && held.orientation === this.deps.orientation()
+      && this.deps.clock.now() - held.at < TOKEN_MAX_AGE_MS) {
       const token = await held.token.catch(() => undefined);
       if (token) return token;
     }
