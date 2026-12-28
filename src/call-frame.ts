@@ -43,10 +43,18 @@ video.addEventListener("resize", () => {
 
 let sessionOnScreen = false;
 
+// The parent records these at supply; the console here is inside an
+// iframe nobody reads after the call.
+let parentOrigin = "";
+const log = (text: string) => {
+  console.warn(`anam-avatar: ${text}`);
+  if (parentOrigin) window.parent.postMessage({ type: "anam:log", message: text }, parentOrigin);
+};
+
 function playLoop() {
   if (sessionOnScreen || idleLoop.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
   idleLoop.style.opacity = "1";
-  idleLoop.play().catch((error) => console.warn(`anam-avatar: idle video did not play: ${String(error)}`));
+  idleLoop.play().catch((error) => log(`idle video did not play: ${String(error)}`));
 }
 
 function coverSession() {
@@ -70,7 +78,6 @@ video.addEventListener("playing", () => {
 
 // The parent runs on OpenClaw's sandbox origin, not ours: learn it from
 // the first start. frame-ready carries nothing secret, so it goes to "*".
-let parentOrigin = "";
 
 const frame = createFrameController({
   createClient: (token): AnamClientLike => createClient(token),
@@ -95,7 +102,7 @@ window.addEventListener("message", (event) => {
     errorNote.textContent = "";
   }
   if (command.type === "anam:start" || command.type === "anam:stop") coverSession();
-  frame.handle(command).catch((error) => console.warn(`anam-avatar: ${command.type} failed: ${String(error)}`));
+  frame.handle(command).catch((error) => log(`${command.type} failed: ${String(error)}`));
 });
 
 window.parent.postMessage({ type: "anam:frame-ready", version: VERSION }, "*");

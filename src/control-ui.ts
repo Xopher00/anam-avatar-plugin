@@ -20,7 +20,15 @@ const FACE_NOTES: Record<string, string> = {
   stock: "Stock face: no face of its own has been made for this persona yet.",
 };
 
-const log = (text: string) => console.warn(`anam-avatar: ${text}`);
+// Each line also goes to supply to be recorded: the console alone
+// leaves the close reason readable nowhere after the call. The sink
+// is set when the call screen mounts, the first place that can reach
+// the gateway; a line that cannot be sent is still in the console.
+let recordLine: ((text: string) => void) | undefined;
+const log = (text: string) => {
+  console.warn(`anam-avatar: ${text}`);
+  recordLine?.(text.slice(0, 1000));
+};
 
 function buildStage() {
   const stage = element("section", "anam-stage");
@@ -134,6 +142,9 @@ let callRequested = false;
 
 function mountCall(container: HTMLElement, host: ControlUiHost, chatKey: string | undefined, startAtOnce: boolean) {
   const feature = createFeatureClient(contract, host);
+  recordLine = (text) => {
+    feature.invoke("log", { text }).catch(() => {});
+  };
   const ui = buildStage();
   let persona: Persona | undefined;
   const chatAgent = /^agent:([^:]+):/.exec(chatKey ?? "")?.[1];
@@ -234,7 +245,10 @@ function mountCall(container: HTMLElement, host: ControlUiHost, chatKey: string 
       notReady = "The plugin was updated. Reload this page with Ctrl+Shift+R.";
       ui.caption.textContent = notReady;
     },
-    message: (message) => session.frameMessage(message),
+    message: (message) => {
+      if (message.type === "anam:log") log(message.message ?? "frame log line without text");
+      else session.frameMessage(message);
+    },
   });
 
   onState("off");

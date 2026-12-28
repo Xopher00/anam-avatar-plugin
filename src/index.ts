@@ -177,6 +177,10 @@ const plugin = defineFeaturePlugin({
         await appendToChat(api, input.sessionKey, type, recordText(input));
         return { recorded: true };
       },
+      async log({ text }: { text: string }) {
+        const { recorded } = await askSupply("POST", "/log", { version: VERSION, line: text }) as { recorded: boolean };
+        return { recorded };
+      },
       async personas() {
         const { personas } = await askSupply("GET", "/personas") as { personas: SupplyPersona[] };
         return { personas: personas.map(fromSupply) };
