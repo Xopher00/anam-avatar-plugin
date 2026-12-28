@@ -274,7 +274,8 @@ export class CallSession {
         this.deps.onStatus(`Live ${formatClock(now - this.startedAt)} · idle ends in ${formatClock(idleLeft)} of silence`);
     }
     mint() {
-        const token = this.deps.mint(this.persona.id);
+        const orientation = this.deps.orientation();
+        const token = this.deps.mint(this.persona.id, orientation);
         token.then(({ idleVideoUrl, faceState }) => {
             this.idleVideoUrl = idleVideoUrl;
             this.showIdleVideo();
@@ -286,12 +287,14 @@ export class CallSession {
             if (!this.active)
                 this.deps.onCaption(messageOf(error));
         });
-        return { persona: this.persona.id, at: this.deps.clock.now(), token };
+        return { persona: this.persona.id, orientation, at: this.deps.clock.now(), token };
     }
     async takeToken() {
         const { held } = this;
         this.held = undefined;
-        if (held?.persona === this.persona.id && this.deps.clock.now() - held.at < TOKEN_MAX_AGE_MS) {
+        // A token fixes the picture's shape, so one for another shape is dropped.
+        if (held?.persona === this.persona.id && held.orientation === this.deps.orientation()
+            && this.deps.clock.now() - held.at < TOKEN_MAX_AGE_MS) {
             const token = await held.token.catch(() => undefined);
             if (token)
                 return token;

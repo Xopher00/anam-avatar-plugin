@@ -6508,7 +6508,7 @@
   }
 
   // src/version.ts
-  var VERSION = "0.5.2-8d8682f";
+  var VERSION = "0.5.3-b26d295";
 
   // src/call-frame.ts
   var COVER = "position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .2s;pointer-events:none";

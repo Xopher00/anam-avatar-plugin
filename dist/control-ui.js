@@ -157,10 +157,8 @@ function mountCall(container, host, chatKey, startAtOnce) {
     const session = new CallSession({
         clock: browserClock,
         toFrame: (message) => frame.post(message),
-        mint: (id) => feature.invoke("start_session", {
-            persona: id,
-            orientation: ui.stage.clientHeight > ui.stage.clientWidth ? "portrait" : "landscape",
-        }),
+        mint: (id, orientation) => feature.invoke("start_session", { persona: id, orientation }),
+        orientation: () => (ui.stage.clientHeight > ui.stage.clientWidth ? "portrait" : "landscape"),
         endSession: async (sessionId) => {
             await feature.invoke("end_session", { sessionId });
         },
