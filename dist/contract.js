@@ -50,6 +50,12 @@ export const contract = defineFeatureContract({
             }, { additionalProperties: false }),
             output: Type.Object({ recorded: Type.Boolean() }),
         },
+        log: {
+            kind: "action",
+            description: "Record one of the call screen's log lines at the supply side, so it can be read after the call.",
+            input: Type.Object({ text: Type.String({ minLength: 1, maxLength: 1000 }) }, { additionalProperties: false }),
+            output: Type.Object({ recorded: Type.Boolean() }),
+        },
         personas: {
             kind: "query",
             description: "The persona records in the supply's database.",

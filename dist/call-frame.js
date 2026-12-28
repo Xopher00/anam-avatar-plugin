@@ -6508,7 +6508,7 @@
   }
 
   // src/version.ts
-  var VERSION = "0.5.1-2c2c0fd";
+  var VERSION = "0.5.2-8d8682f";
 
   // src/call-frame.ts
   var COVER = "position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .2s;pointer-events:none";
@@ -6541,10 +6541,15 @@
     if (video.videoWidth) shapePicture(video.videoWidth / video.videoHeight);
   });
   var sessionOnScreen = false;
+  var parentOrigin = "";
+  var log = (text) => {
+    console.warn(`anam-avatar: ${text}`);
+    if (parentOrigin) window.parent.postMessage({ type: "anam:log", message: text }, parentOrigin);
+  };
   function playLoop() {
     if (sessionOnScreen || idleLoop.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
     idleLoop.style.opacity = "1";
-    idleLoop.play().catch((error) => console.warn(`anam-avatar: idle video did not play: ${String(error)}`));
+    idleLoop.play().catch((error) => log(`idle video did not play: ${String(error)}`));
   }
   function coverSession() {
     if (sessionOnScreen && video.videoWidth) {
@@ -6563,7 +6568,6 @@
     idleLoop.style.opacity = "0";
     idleLoop.pause();
   });
-  var parentOrigin = "";
   var frame = createFrameController({
     createClient: (token) => createClient(token),
     events: AnamEvent,
@@ -6586,7 +6590,7 @@
       errorNote.textContent = "";
     }
     if (command.type === "anam:start" || command.type === "anam:stop") coverSession();
-    frame.handle(command).catch((error) => console.warn(`anam-avatar: ${command.type} failed: ${String(error)}`));
+    frame.handle(command).catch((error) => log(`${command.type} failed: ${String(error)}`));
   });
   window.parent.postMessage({ type: "anam:frame-ready", version: VERSION }, "*");
 })();

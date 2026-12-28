@@ -2,7 +2,7 @@
   "id": "anam-avatar",
   "name": "Anam Avatar",
   "description": "Anam face layer for OpenClaw, client-side brain.",
-  "version": "0.5.1-2c2c0fd",
+  "version": "0.5.2-8d8682f",
   "configSchema": {
     "type": "object",
     "properties": {
@@ -16,9 +16,9 @@
     "onStartup": true
   },
   "controlUi": {
-    "entry": "dist/control-ui/cf8db98e50d80c09099917a481b81c0c864bc73a51ab88196b55456dc3601c71/index.js",
+    "entry": "dist/control-ui/e92fd1f1bf89b3b03a2fe5ab8aac8da64645bf275146491446df135e8af6f697/index.js",
     "styles": [
-      "dist/control-ui/cf8db98e50d80c09099917a481b81c0c864bc73a51ab88196b55456dc3601c71/index.css"
+      "dist/control-ui/e92fd1f1bf89b3b03a2fe5ab8aac8da64645bf275146491446df135e8af6f697/index.css"
     ]
   },
   "contracts": {
