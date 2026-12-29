@@ -1,6 +1,6 @@
 import { expect, test } from "./harness.mjs";
 
-const LONG = Array.from({ length: 110 }, (_, i) => `long${i}`);
+const LONG = Array.from({ length: 110 }, (_, i) => `long${i}.`);
 const SHORT = Array.from({ length: 8 }, (_, i) => `short${i} `).join("");
 const LOOK = Array.from({ length: 8 }, (_, i) => `look${i} `).join("");
 
@@ -130,14 +130,61 @@ test("speaking over the avatar silences that message, and the agent goes on", as
   await expect.poll(() => call.anam.spoken.endsWith(SHORT)).toBe(true);
 });
 
-test("a talk chunk the engine never confirms is reported as not spoken", async ({ call }) => {
+test("a talk chunk the engine never confirms is resent once, and only then reported", async ({ call }) => {
   await call.open();
   await call.press("Connect");
   await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
   call.anam.deliveryFails = true;
   await call.anam.hears("a short one");
-  await expect(call.frame.getByRole("alert")).toHaveText("Part of the answer was not spoken. It is in the chat.", { timeout: 10_000 });
+  // The first failure resends; the resend fails too, and only that is reported.
+  await expect(call.frame.getByRole("alert")).toHaveText("Part of the answer was not spoken. It is in the chat.", { timeout: 25_000 });
   await expect(call.status).toHaveText("Listening");
+  expect(call.anam.spoken).toBe("");
+});
+
+test("a resent answer is spoken when the engine confirms again", async ({ call }) => {
+  await call.open();
+  await call.press("Connect");
+  await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
+  call.anam.deliveryFails = true;
+  await call.anam.hears("a short one");
+  // Back before the failure is reported, so the resend lands.
+  await call.page.waitForTimeout(1_000);
+  call.anam.deliveryFails = false;
+  await expect.poll(() => call.anam.spoken, { timeout: 20_000 }).toBe(SHORT);
+  await expect(call.status).toHaveText("Listening");
+  await expect(call.frame.getByRole("alert")).toBeHidden();
+});
+
+test.describe("the data channel", () => {
+  test.use({ short: "channel" });
+
+  test("an interrupt pressed before it opens still stops the answer", async ({ call }) => {
+    await call.open();
+    await call.press("Connect");
+    await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
+    await call.anam.hears("a long answer");
+    await expect.poll(() => call.anam.spoken).toContain("long3");
+    await call.press("Stop the answer");
+    await expect(call.status).toHaveText("Listening");
+    // The channel opens 3 s in; the waiting interrupt goes out then.
+    await call.page.waitForTimeout(8_000);
+    expect(call.anam.spoken).not.toContain("long109");
+    await call.anam.hears("a short one");
+    await expect.poll(() => call.anam.spoken.endsWith(SHORT), { timeout: 20_000 }).toBe(true);
+  });
+});
+
+test.describe("no data channel", () => {
+  test.use({ short: "nochannel" });
+
+  test("the call ends with a plain notice and a log line", async ({ call }) => {
+    await call.open();
+    await call.press("Connect");
+    await expect(call.frame.getByRole("alert")).toHaveText("Anam's call channel never opened, so the call ended.", { timeout: 20_000 });
+    await expect(call.status).toHaveText("Not in a call");
+    expect((await call.lines()).join("\n")).toContain("the data channel did not open");
+  });
 });
 
 test("hanging up while it connects leaves no session open", async ({ call }) => {
