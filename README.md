@@ -10,7 +10,7 @@ From the sidebar page it runs in the agent's main session
 
 **Video call** in a chat's header opens the call page and starts the
 call with the persona you chose last. The sidebar page and the side panel
-wait for the green button. A browser can refuse to play a video with sound
+wait for **Connect**. A browser can refuse to play a video with sound
 until you tap the page; the call page then shows **Tap to start**.
 
 ## Personas
@@ -40,6 +40,14 @@ starts before the reply is complete.
 what is noise. It stops its voice when it hears you. New words cancel the
 answer that is under way, with the agent's work on it, and start a new
 one. What the agent had written stays in the chat.
+
+**Microphone.** The bars beside the name follow your microphone. If the
+browser refuses it, the call screen says so and the call goes on without
+it.
+
+**Typing.** The chat button opens what was said and a box to type in.
+Typed words count as spoken ones: they stop the voice and are answered
+aloud.
 
 **Working.** While the agent uses a tool, the status names it. When a tool
 waits for your approval, the status says so; you approve it in the chat.
@@ -120,8 +128,10 @@ combine a new panel with an old call page.
 | `src/call/` | The call page. It has its own security policy because the Control UI's policy blocks the Anam SDK |
 | `src/call/machine.ts` | The states of a call (XState) |
 | `src/call/anam.ts`, `src/call/agent.ts` | The Anam session; the agent's answer (`openai`, `p-queue`) |
-| `src/call/app.tsx`, `transcript.tsx`, `persona-form.tsx` | The screen (React, assistant-ui, media-chrome) |
-| `src/call/components/ui/` | shadcn components, added with its command-line tool |
+| `src/call/app.tsx`, `picture-box.tsx` | The screen (React, assistant-ui, media-chrome) |
+| `src/call/voice.ts` | Lets assistant-ui's voice controls and chat drive the call |
+| `src/call/persona-form.tsx`, `voice-picker.tsx` | The persona form (react-hook-form, TanStack Query) |
+| `src/call/components/` | Finished parts of shadcn and assistant-ui, added with shadcn's command-line tool. `ui/bar-visualizer.tsx` is ElevenLabs UI (MIT) at commit `0c342e3` |
 | `src/call-timing.ts` | The log lines with the times of each turn and each change of session |
 
 Background and sources: `RESEARCH.md`.

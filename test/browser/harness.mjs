@@ -16,7 +16,7 @@ const SHORT = [["CHANGE_FROM_MS = 135_000", "CHANGE_FROM_MS = 5_000"], ["CHANGE_
 
 async function bundle(entry, options, short) {
   const result = await build({
-    entryPoints: [entry], bundle: true, write: false, outdir: "out", define: { "process.env.NODE_ENV": '"production"' }, ...options,
+    entryPoints: [entry], bundle: true, write: false, outdir: "out", loader: { ".css": "empty" }, define: { "process.env.NODE_ENV": '"production"' }, ...options,
     plugins: [{
       name: "test",
       setup(b) {
@@ -38,7 +38,10 @@ import plugin from "/panel.js";
 const view = location.hash.slice(1);
 window.lines = []; window.records = []; window.agentListeners = [];
 const personas = [
-  { id: "main", label: "Main", agentId: "main", enabled: true, locked: false },];
+  { id: "main", label: "Main", agentId: "main", enabled: true, locked: false },
+  { id: "second", label: "Second", agentId: "main", enabled: true, locked: false },
+  { id: "off", label: "Switched off", agentId: "main", enabled: false, locked: false },
+];
 const answers = {
   personas: () => ({ personas }),
   start_session: () => ({ sessionToken: "${token}", idleVideoUrl: "/idle.webm" }),
@@ -152,6 +155,13 @@ export class FakeAnam {
       }
     });
     this.shutUp = () => { waiting.length = 0; };
+    this.interrupt = async () => {
+      const { correlationId } = waiting[0] ?? {};
+      if (!correlationId) return;
+      this.shutUp();
+      await pause(150);
+      send("talkinputstreaminterrupted", { correlationId });
+    };
   }
 }
 
@@ -213,6 +223,7 @@ export const test = base.extend({
     const context = await browser.newContext({ viewport, hasTouch, isMobile, userAgent });
     await anam.replace(context);
     anam.peer = await context.newPage();
+    await anam.peer.exposeFunction("fromCall", (_session, type) => { if (type === "interrupt") void anam.interrupt(); });
     await anam.peer.goto(`http://127.0.0.1:${port}/peer`);
     files["/idle.webm"] = ["video/webm", Buffer.from(await anam.peer.evaluate(() => window.recordLoop()))];
     const page = await context.newPage();
@@ -221,6 +232,10 @@ export const test = base.extend({
       page, frame, anam, asked,
       open: (view = "") => page.goto(`http://127.0.0.1:${port}/#${view}`),
       press: (name) => frame.getByRole("button", { name }).click(),
+      async type(text) {
+        await frame.getByRole("textbox").fill(text);
+        await frame.getByRole("textbox").press("Enter");
+      },
       status: frame.getByTestId("status"),
       /** Whether the live picture moves with its sound on, not what a label says. */
       async plays() {

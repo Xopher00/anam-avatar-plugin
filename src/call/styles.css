@@ -1,5 +1,9 @@
 @import "tailwindcss" source(none);
+@import "tw-shimmer";
+@import "@assistant-ui/react-markdown/styles/dot.css";
 @source ".";
+/* This page is always dark, whatever the device prefers. */
+@custom-variant dark (&:where(:root *));
 
 /* shadcn's own neutral dark theme. */
 :root {
@@ -43,9 +47,29 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  @keyframes collapsible-down {
+  from {
+    height: 0;
+    }
+  to {
+    height: var(--radix-collapsible-content-height, var(--collapsible-panel-height, auto));
+    }
+  }
+  @keyframes collapsible-up {
+  from {
+    height: var(--radix-collapsible-content-height, var(--collapsible-panel-height, auto));
+    }
+  to {
+    height: 0;
+    }
+  }
 }
 
 @layer base {
   * { @apply border-border outline-ring/50; }
   body { @apply bg-background text-foreground; }
 }
+
+@custom-variant data-open (&:where([data-state="open"], [data-open]:not([data-open="false"])));
+
+@custom-variant data-closed (&:where([data-state="closed"], [data-closed]:not([data-closed="false"])));
