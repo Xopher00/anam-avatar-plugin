@@ -35,6 +35,8 @@ export interface FrameEvents {
   SESSION_READY: string;
   CONNECTION_CLOSED: string;
   USER_SPEECH_STARTED: string;
+  USER_SPEECH_ENDED: string;
+  MESSAGE_STREAM_EVENT_RECEIVED: string;
   TALK_STREAM_INTERRUPTED: string;
   MESSAGE_DELIVERY_FAILED: string;
 }
@@ -87,7 +89,10 @@ export function createFrameController(deps: {
     client = null;
     listeners = [];
     stream = undefined;
-    await old?.stopStreaming().catch(() => {});
+    if (!old) return;
+    await old.stopStreaming().catch(() => {});
+    // Not the SDK's CONNECTION_CLOSED: on a stop it sends that before it closes anything.
+    deps.post({ type: "anam:old-closed" });
   }
 
   function subscribe(target: AnamClientLike, post: (message: Record<string, unknown>) => void) {
@@ -114,6 +119,13 @@ export function createFrameController(deps: {
     listen(ev.CONNECTION_CLOSED, (reason: string, details?: string) =>
       post({ type: "anam:closed", reason: details ? `${reason}: ${details}` : reason }));
     listen(ev.USER_SPEECH_STARTED, () => post({ type: "anam:speech-started" }));
+    listen(ev.USER_SPEECH_ENDED, () => post({ type: "anam:speech-ended" }));
+    const spoken = new Set<string>();
+    listen(ev.MESSAGE_STREAM_EVENT_RECEIVED, ({ id, role }: { id: string; role: string }) => {
+      if (role !== "persona" || spoken.has(id)) return;
+      spoken.add(id);
+      post({ type: "anam:persona-speaks" });
+    });
     listen(ev.TALK_STREAM_INTERRUPTED, () => { interruptedAnswer = answer; });
     listen(ev.MESSAGE_DELIVERY_FAILED, () => post({ type: "anam:not-delivered" }));
   }
@@ -135,7 +147,7 @@ export function createFrameController(deps: {
       // Overtaken while connecting: the teardown then had nothing to close yet.
       if (mine !== startCount) await next.stopStreaming().catch(() => {});
     } catch (error) {
-      if (mine === startCount) post({ type: "anam:error", message: errorText(error) });
+      if (mine === startCount) post({ type: "anam:error", message: errorText(error), code: (error as { code?: string }).code });
     }
   }
 
