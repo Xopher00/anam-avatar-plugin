@@ -10,14 +10,16 @@ From the sidebar page it runs in the agent's main session
 
 **Video call** in a chat's header opens the call page and starts the
 call with the persona you chose last. The sidebar page and the side panel
-wait for the green button.
+wait for the green button. A browser can refuse to play a video with sound
+until you tap the page; the call page then shows **Tap to start**.
 
 ## Personas
 
 A persona is a face, a voice and a manner. The records are in the
-supply's database. The call screen lists the enabled ones: press a name
-to choose it, ⚙ to change it, ＋ to make a new one. These buttons are off
-during a call.
+supply's database. The call screen lists them: press a name to choose it,
+the pencil to change it, the plus to make a new one. One that is switched
+off is dimmed and cannot be called until you switch it on. During a call
+the list is hidden.
 
 - **Agent.** Each persona names the OpenClaw agent that answers. If that
   agent does not exist, the call screen says so and no call starts. If you
@@ -35,26 +37,27 @@ during a call.
 starts before the reply is complete.
 
 **Interrupting.** Anam decides when you speak, when you are done, and
-what is noise. It stops its voice when it hears you. What you say goes to
-OpenClaw as an ordinary chat message (`chat.send`). When the agent is at
-work, OpenClaw gives it your words at its next step and its tools go on.
-You hear the answer that knows your new words; the rest of the old answer
-is only in the chat. To cancel the work, say only "stop", "cancel" or
-"never mind".
+what is noise. It stops its voice when it hears you. New words cancel the
+answer that is under way, with the agent's work on it, and start a new
+one. What the agent had written stays in the chat.
+
+**Working.** While the agent uses a tool, the status names it. When a tool
+waits for your approval, the status says so; you approve it in the chat.
 
 **Longer than 3 minutes.** Anam's free plan ends a session after 3
-minutes and allows one session at a time. From 2:30 the plugin changes
-to a new session at the first pause, and at 2:52 without one. There is a
+minutes and allows one session at a time. From 2:15 the plugin changes
+to a new session at the first pause, and at 2:50 without one. There is a
 short gap in which you are not heard: the status shows "One moment…" and
-the avatar's idle video plays. Text that the agent writes in the gap is
-spoken in the new session. A session that closes by itself is replaced
-only when it lasted a minute; otherwise the call ends.
-The old session is ended at Anam before the next one starts. If Anam
-still refuses a start because of the one-session limit, the plugin tries
-again after 3, 6 and 10 seconds.
+the avatar's idle video plays. What was not yet spoken is spoken in the
+new session. A session that closes by itself is replaced only when it
+lasted a minute; otherwise the call ends. The plugin asks the supply to
+end the old session at Anam, and starts the next one at the supply's
+answer, or after 5 seconds without an answer. If Anam still refuses, it
+tries twice more.
 
 **Ending.** Five minutes without speech end the call. The agent finishes
-work it has already accepted, and the answer appears in the chat.
+its answer in the chat while the call page stays open. Closing the page
+cancels it.
 
 **Record.** The chat gets "Video call with … started" when the call
 connects. When it ends, the chat gets the duration, the reason and the
@@ -63,6 +66,12 @@ the chat, but gets the same text as context for a later turn. What was
 said is already in the chat, turn by turn.
 
 ## Settings
+
+The call page talks to the agent through OpenClaw's chat endpoint, which
+is off by default. Set `gateway.http.endpoints.chatCompletions.enabled` to
+`true`. The endpoint gives full operator access to anyone who passes the
+gateway's login, so keep the gateway behind one. A proxy in front of the
+gateway must let the header `x-openclaw-session-key` through.
 
 In `openclaw.json`, under `plugins.entries.anam-avatar.config`:
 
@@ -80,15 +89,13 @@ The plugin asks the supply:
 | `POST /personas`, `PATCH /personas/<id>` | `caller`, `fields` | `persona` |
 | `GET /voices?search=` | | `voices` |
 
-The video is optional. Without one, the last live picture is shown during
-a change of session. A refusal is `{"error": {"message": "…"}}`, and the
+The video is optional. A refusal is `{"error": {"message": "…"}}`, and the
 call screen shows the message. If `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` are set,
 they are sent as Cloudflare Access headers.
 
 ## Known limits
 
-- A change of session at 2:52 can cut a sentence. The full text is in
-  the chat.
+- A change of session in the middle of an answer can repeat a few words.
 - When Anam stops for a noise, the rest of that message is only in the
   chat. The agent's next message is spoken.
 - The browser console shows each session's length and why it closed.
@@ -97,9 +104,8 @@ they are sent as Cloudflare Access headers.
 ## Development
 
 Needs Node 24. `npm ci --ignore-scripts`, then `npm test` and
-`npm run build`. `npm run test:browser` connects a call to a fake Anam in
-Chromium and Firefox; run `npx playwright install chromium firefox` once
-before it. When all tests pass, a commit on `main` pushes the built
+`npm run build`. The tests make calls to a fake Anam in Chromium and
+Firefox; run `npx playwright install chromium firefox` once before them. When all tests pass, a commit on `main` pushes the built
 package to the branch `release`. OpenClaw installs and updates from that branch:
 `openclaw plugins install git:github.com/Xopher00/anam-avatar-plugin@release`.
 
@@ -110,10 +116,12 @@ combine a new panel with an old call page.
 | File | Job |
 |---|---|
 | `src/index.ts` | Runs in the gateway: requests to the supply, call page, call record |
-| `src/persona-ui.ts` | The list of personas and the form to change them |
-| `src/control-ui.ts` | The call screen and its link to OpenClaw's chat |
-| `src/call-session.ts` | One call: words, answers, change of session |
+| `src/control-ui.ts` | Shows the call page in OpenClaw and lends it OpenClaw's connection (`src/host.ts`, with comlink) |
+| `src/call/` | The call page. It has its own security policy because the Control UI's policy blocks the Anam SDK |
+| `src/call/machine.ts` | The states of a call (XState) |
+| `src/call/anam.ts`, `src/call/agent.ts` | The Anam session; the agent's answer (`openai`, `p-queue`) |
+| `src/call/app.tsx`, `transcript.tsx`, `persona-form.tsx` | The screen (React, assistant-ui, media-chrome) |
+| `src/call/components/ui/` | shadcn components, added with its command-line tool |
 | `src/call-timing.ts` | The log lines with the times of each turn and each change of session |
-| `src/call-frame.ts`, `src/call-logic.ts` | The page that runs the Anam SDK. It has its own security policy because the Control UI's policy blocks the SDK |
 
 Background and sources: `RESEARCH.md`.

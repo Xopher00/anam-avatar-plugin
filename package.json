@@ -1,14 +1,15 @@
 {
   "name": "openclaw-plugin-anam-avatar",
-  "version": "0.5.4",
+  "version": "0.6.0",
   "type": "module",
   "private": true,
   "scripts": {
-    "build": "node scripts/stamp-version.mjs && tsc -p tsconfig.json && esbuild src/call-frame.ts --bundle --format=iife --outfile=dist/call-frame.js && openclaw plugins build && npm run validate && node scripts/check-build.mjs",
+    "build": "node scripts/stamp-version.mjs && npm run check && npm run build:call && openclaw plugins build && npm run validate && node scripts/check-build.mjs",
     "validate": "openclaw plugins validate --json",
     "pack": "openclaw plugins pack --json",
-    "test": "tsc -p tsconfig.json && node --test test/*.test.mjs",
-    "test:browser": "node --test test/browser/*.test.mjs"
+    "test": "npm run check && playwright test",
+    "build:call": "esbuild src/call/main.tsx --bundle --minify --format=iife --tsconfig=src/call/tsconfig.json --define:process.env.NODE_ENV='\"production\"' --outfile=dist/call/main.js && tailwindcss -i src/call/styles.css -o dist/call/main.css --minify",
+    "check": "tsc -p tsconfig.json && tsc -p src/call/tsconfig.json"
   },
   "files": [
     "dist",
@@ -16,15 +17,32 @@
     "README.md"
   ],
   "dependencies": {
-    "@anam-ai/js-sdk": "^4.31.0",
-    "typebox": "^1.4.10"
+    "typebox": "1.4.12"
   },
   "devDependencies": {
+    "@anam-ai/js-sdk": "4.31.0",
+    "@assistant-ui/react": "0.16.0",
+    "@playwright/test": "1.66.1",
+    "@tailwindcss/cli": "4.3.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@xstate/react": "6.1.0",
+    "class-variance-authority": "0.7.1",
+    "cn": "0.5.2",
+    "comlink": "4.4.2",
     "esbuild": "0.28.2",
-    "openclaw": "2026.12.19",
-    "playwright": "1.61.1",
+    "lucide-react": "1.96.0",
+    "media-chrome": "4.19.5",
+    "openai": "7.82.1",
+    "openclaw": "2026.12.22",
+    "p-queue": "10.0.0",
+    "p-retry": "9.0.0",
+    "radix-ui": "1.10.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tailwindcss": "4.3.5",
     "typescript": "7.1.2",
-    "ws": "8.23.0"
+    "xstate": "5.33.5"
   },
   "openclaw": {
     "extensions": [
@@ -35,7 +53,7 @@
       "pluginApi": ">=2026.12.15"
     },
     "build": {
-      "openclawVersion": "2026.12.19"
+      "openclawVersion": "2026.12.22"
     }
   }
 }

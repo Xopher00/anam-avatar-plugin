@@ -1,0 +1,307 @@
+import pRetry from "p-retry";
+import { assign, fromPromise, setup, stateIn } from "xstate";
+import type { Remote } from "comlink";
+import { CallTiming } from "../call-timing.js";
+import type { AgentEvent, Host, Orientation } from "../host.js";
+import type { PersonaRecord } from "../personas.js";
+import { Agent } from "./agent.js";
+import { Anam, isConcurrencyRefusal, type AnamReport } from "./anam.js";
+
+// Anam's free plan ends a session at 180 s. From 135 s the change waits for a pause, until 170 s.
+const CHANGE_FROM_MS = 135_000;
+const CHANGE_LATEST_MS = 170_000;
+const IDLE_MS = 300_000;
+const NO_PICTURE_MS = 45_000;
+const END_AT_SUPPLY_MS = 5_000;
+// A session that closes sooner is not replaced, so a broken service cannot use up tokens.
+const HEALTHY_SESSION_MS = 60_000;
+
+export interface Line { id: string; role: "user" | "assistant"; text: string }
+
+type AnswerEvent =
+  | { type: "answer.text"; piece: string }
+  | { type: "answer.done" }
+  | { type: "answer.failed"; message: string };
+
+export type CallEvent =
+  | AnamReport
+  | AnswerEvent
+  | { type: "start"; persona: PersonaRecord; sessionKey: string }
+  | { type: "tap" }
+  | { type: "type"; text: string }
+  | { type: "cancel" }
+  | { type: "mute" }
+  | { type: "end"; reason: string }
+  | { type: "agent"; event: AgentEvent };
+
+interface Context {
+  host: Remote<Host>;
+  anam: Anam;
+  agent: Agent;
+  timing: CallTiming;
+  orientation: () => Orientation;
+  persona?: PersonaRecord;
+  sessionKey: string;
+  lines: Line[];
+  muted: boolean;
+  idleVideoUrl?: string;
+  faceState?: string;
+  tool?: string;
+  approval: boolean;
+  startedAt: number;
+  /** When Anam's clock for the running session began. */
+  readyAt: number;
+  sessionId: string;
+  sessionIds: string[];
+  changeReason: string;
+  notice: string;
+}
+type Input = Pick<Context, "host" | "orientation"> & { video: HTMLVideoElement };
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+const machine = setup({
+  types: { context: {} as Context, events: {} as CallEvent, input: {} as Input & { report: (event: CallEvent) => void } },
+  actors: {
+    open: fromPromise(async ({ input, signal }: { input: Context; signal: AbortSignal }) => {
+      const { host, anam, timing, persona, muted } = input;
+      const token = await host.startSession({ persona: persona!.id, orientation: input.orientation() });
+      timing.changeStep("tokenMs");
+      // Supply makes every token good for three starts.
+      await pRetry(() => anam.start(token.sessionToken, muted), {
+        retries: 2, minTimeout: 3_000, factor: 2, signal,
+        shouldRetry: ({ error }) => isConcurrencyRefusal(error),
+        onFailedAttempt: ({ error }) => void host.log(`start refused: ${messageOf(error)}`),
+      });
+      return token;
+    }),
+    close: fromPromise(async ({ input: { host, anam, timing, sessionId } }: { input: Context }) => {
+      const stopped = anam.stop().catch(() => {}).then(() => timing.changeStep("oldClosedMs"));
+      // Anam counts a stopped session for about 10 s more, unless supply ends it there.
+      const ended = host.endSession(sessionId).then(
+        () => timing.changeStep("supplyEndedMs"),
+        (error) => void host.log(`session not ended at Anam: ${messageOf(error)}`),
+      );
+      const limit = new Promise((resolve) => { setTimeout(resolve, END_AT_SUPPLY_MS); });
+      await Promise.all([stopped, Promise.race([ended, limit])]);
+    }),
+  },
+  actions: {
+    ask: ({ context, self, event }) => {
+      const words = event.type === "anam.heard" || event.type === "type" ? event.text : "";
+      const turn = context.timing.startTurn(event.type === "type" ? "typed" : "spoken");
+      if (event.type === "type") context.anam.dropAnswer();
+      context.anam.startAnswer();
+      context.agent.ask(words, { agentId: context.persona!.agentId, sessionKey: context.sessionKey }, {
+        accepted: () => context.timing.turnStep("acceptedMs", turn),
+        text: (piece) => self.send({ type: "answer.text", piece }),
+        done: () => self.send({ type: "answer.done" }),
+        failed: (message) => self.send({ type: "answer.failed", message }),
+      });
+    },
+    addWords: assign(({ context, event }) => {
+      if (event.type !== "anam.heard" && event.type !== "type") return {};
+      const line: Line = { id: crypto.randomUUID(), role: "user", text: event.text };
+      return { lines: [...context.lines, line], tool: undefined, approval: false, notice: "" };
+    }),
+    say: ({ context, event }) => {
+      if (event.type !== "answer.text") return;
+      context.timing.turnStep("firstTextMs");
+      context.anam.say(event.piece);
+    },
+    addAnswer: assign(({ context, event }) => {
+      if (event.type !== "answer.text") return {};
+      const last = context.lines.at(-1);
+      const lines = last?.role === "assistant"
+        ? [...context.lines.slice(0, -1), { ...last, text: last.text + event.piece }]
+        : [...context.lines, { id: crypto.randomUUID(), role: "assistant" as const, text: event.piece }];
+      return { lines };
+    }),
+    cancelAnswer: ({ context }) => {
+      context.agent.cancel();
+      context.anam.dropAnswer();
+      context.timing.endTurn("stopped");
+    },
+    recordStart: ({ context }) => {
+      if (context.sessionIds.length > 1) return;
+      void context.host.follow(context.sessionKey).catch((error) => void context.host.log(`chat not followed: ${messageOf(error)}`));
+      void context.host.record({ kind: "start", label: context.persona!.label, sessionKey: context.sessionKey });
+    },
+    // The agent goes on with its answer; it lands in the chat.
+    hangUp: ({ context }) => {
+      const { host, anam, timing, sessionId } = context;
+      timing.endTurn("call ended");
+      timing.endChange("call ended");
+      void anam.stop().catch(() => {});
+      if (sessionId) void host.endSession(sessionId).catch(() => {});
+      void host.record({
+        kind: "end", label: context.persona!.label, sessionKey: context.sessionKey,
+        durationSec: (Date.now() - context.startedAt) / 1000,
+        reason: context.notice.slice(0, 300),
+        anamSessionIds: context.sessionIds.slice(-32),
+      });
+    },
+  },
+  guards: {
+    healthy: ({ context }) => context.readyAt > 0 && Date.now() - context.readyAt >= HEALTHY_SESSION_MS,
+    nobodySpeaks: stateIn({ call: { turn: "listening" } }),
+  },
+  delays: {
+    untilChange: ({ context }) => Math.max(0, context.readyAt + CHANGE_FROM_MS - Date.now()),
+    untilLatest: ({ context }) => Math.max(0, context.readyAt + CHANGE_LATEST_MS - Date.now()),
+    idle: IDLE_MS,
+    noPicture: NO_PICTURE_MS,
+  },
+});
+
+export const callMachine = machine.createMachine({
+  context: ({ input }) => ({
+    host: input.host,
+    orientation: input.orientation,
+    anam: new Anam(input.video, input.report),
+    agent: new Agent(),
+    timing: new CallTiming(Date.now, (text) => void input.host.log(text)),
+    sessionKey: "", lines: [], muted: false, approval: false,
+    startedAt: 0, readyAt: 0, sessionId: "", sessionIds: [], changeReason: "", notice: "",
+  }),
+  initial: "idle",
+  on: {
+    mute: {
+      actions: [
+        assign({ muted: ({ context }) => !context.muted }),
+        ({ context }) => context.anam.mute(context.muted),
+      ],
+    },
+  },
+  states: {
+    idle: {
+      on: {
+        start: {
+          target: "call",
+          actions: assign(({ event }) => ({
+            persona: event.persona, sessionKey: event.sessionKey, lines: [], notice: "", tool: undefined, approval: false,
+            startedAt: Date.now(), readyAt: 0, sessionId: "", sessionIds: [], changeReason: "call start",
+          })),
+        },
+      },
+    },
+    call: {
+      type: "parallel",
+      on: { end: { target: "hungUp",actions: assign({ notice: ({ event }) => event.reason }) } },
+      states: {
+        session: {
+          initial: "opening",
+          states: {
+            opening: {
+              entry: ({ context }) => context.timing.startChange(context.changeReason),
+              invoke: {
+                src: "open",
+                input: ({ context }) => context,
+                onDone: { actions: assign({ idleVideoUrl: ({ event }) => event.output.idleVideoUrl, faceState: ({ event }) => event.output.faceState }) },
+                onError: {
+                  target: "#hung-up",
+                  actions: assign({ notice: ({ event }) => `The call could not start: ${messageOf(event.error)}` }),
+                },
+              },
+              after: { noPicture: { target: "#hung-up", actions: assign({ notice: "Anam's picture did not arrive in 45 seconds." }) } },
+              on: { "anam.playing": "live", "anam.refused": "waitingForTap" },
+            },
+            // Browsers refuse a video with sound until the person taps this page.
+            waitingForTap: {
+              entry: ({ context }) => void context.host.log("the browser refused to start the live video; waiting for a tap"),
+              after: { noPicture: { target: "#hung-up", actions: assign({ notice: "The call was not started with a tap." }) } },
+              on: { tap: { actions: ({ context }) => void context.anam.play() }, "anam.playing": "live" },
+            },
+            live: {
+              entry: ["recordStart", ({ context }) => context.timing.changeStep("pictureMs")],
+              initial: "steady",
+              after: { untilLatest: { target: "closing", actions: assign({ changeReason: "no pause found" }) } },
+              states: {
+                steady: { after: { untilChange: "due" } },
+                due: { always: { guard: "nobodySpeaks", target: "#closing", actions: assign({ changeReason: "in a pause" }) } },
+              },
+            },
+            closing: {
+              id: "closing",
+              invoke: { src: "close", input: ({ context }) => context, onDone: "opening", onError: "opening" },
+            },
+          },
+          on: {
+            "anam.ready": {
+              actions: [
+                ({ context }) => context.timing.changeStep("readyMs"),
+                assign(({ context, event }) => ({
+                  readyAt: Date.now(), sessionId: event.sessionId, sessionIds: [...context.sessionIds, event.sessionId],
+                })),
+              ],
+            },
+            "anam.closed": [
+              { guard: "healthy", target: ".closing", actions: assign({ changeReason: ({ event }) => `closed by Anam: ${event.reason}` }) },
+              { target: "#hung-up", actions: assign({ notice: ({ event }) => `Anam ended the call: ${event.reason}` }) },
+            ],
+          },
+        },
+        turn: {
+          initial: "listening",
+          on: {
+            "anam.heard": { target: ".thinking", actions: ["addWords", "ask"] },
+            type: { target: ".thinking", actions: ["addWords", "ask"] },
+            cancel: { target: ".listening", actions: "cancelAnswer" },
+            "anam.speechStarted": { actions: ({ context }) => context.timing.speechStarted() },
+            "anam.speechEnded": { actions: ({ context }) => context.timing.speechEnded() },
+            "answer.failed": { target: ".listening", actions: assign({ notice: ({ event }) => `No answer: ${event.message}` }) },
+            "answer.text": { actions: ["say", "addAnswer"] },
+            "answer.done": { actions: ({ context }) => context.anam.completeAnswer() },
+          },
+          states: {
+            listening: { on: { "anam.speechStarted": { target: "hearing", actions: ({ context }) => context.timing.speechStarted() } } },
+            hearing: { after: { 10_000: "listening" } },
+            thinking: {
+              on: {
+                "anam.speaks": { target: "speaking", actions: ({ context }) => context.timing.personaSpeaks() },
+                "anam.spoken": "listening",
+                agent: {
+                  guard: ({ context, event }) => event.event.sessionKey === context.sessionKey,
+                  actions: assign(({ event }) => {
+                    const { stream, data } = event.event;
+                    if (stream === "lifecycle" && data?.phase === "waiting-approval") return { approval: true };
+                    if (stream === "lifecycle" && data?.phase === "approval-resolved") return { approval: false };
+                    if (stream !== "item" || !data?.name) return {};
+                    return { tool: data.phase === "end" ? undefined : data.name };
+                  }),
+                },
+              },
+            },
+            speaking: {
+              on: {
+                "anam.spoken": "listening",
+                "anam.interrupted": "listening",
+                agent: {
+                  guard: ({ context, event }) => event.event.sessionKey === context.sessionKey
+                    && event.event.stream === "item" && !!event.event.data?.name && event.event.data.phase !== "end",
+                  target: "thinking",
+                  actions: assign({ tool: ({ event }) => event.event.data?.name }),
+                },
+              },
+            },
+          },
+        },
+        activity: {
+          initial: "active",
+          states: {
+            active: {
+              after: { idle: { target: "#hung-up", actions: assign({ notice: "The call ended after 5 minutes of silence." }) } },
+              on: {
+                "anam.speechStarted": { target: "active", reenter: true },
+                "anam.speaks": { target: "active", reenter: true },
+                type: { target: "active", reenter: true },
+              },
+            },
+          },
+        },
+      },
+    },
+    // Not an exit action of `call`: that runs before the reason is written.
+    hungUp: { id: "hung-up", entry: "hangUp", always: "idle" },
+  },
+});

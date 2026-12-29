@@ -19,8 +19,10 @@ window.answer = async (sessionId, offer) => {
   const tone = new AudioContext(), out = tone.createMediaStreamDestination(), source = tone.createOscillator();
   source.connect(out);
   source.start();
-  peer.addTrack(canvas.captureStream(25).getVideoTracks()[0], new MediaStream());
-  peer.addTrack(out.stream.getAudioTracks()[0], new MediaStream());
+  // One stream, because browsers never refuse to start a video without sound.
+  const stream = new MediaStream();
+  peer.addTrack(canvas.captureStream(25).getVideoTracks()[0], stream);
+  peer.addTrack(out.stream.getAudioTracks()[0], stream);
   await peer.setLocalDescription(await peer.createAnswer());
   if (peer.iceGatheringState !== "complete") {
     await new Promise((resolve) => { peer.onicegatheringstatechange = () => peer.iceGatheringState === "complete" && resolve(); });
