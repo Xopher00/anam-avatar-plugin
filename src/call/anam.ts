@@ -31,6 +31,10 @@ type TalkStream = ReturnType<AnamClient["createTalkMessageStream"]>;
 
 /** How long a session may go without its data channel before the call ends. */
 const CHANNEL_WAIT_MS = 15_000;
+/** A delivery failure makes the SDK replace its signalling socket; a resend
+ * written at once goes to the dying socket and fails with it. Wait for the
+ * new socket, as Anam's own resend guidance says. */
+const RESEND_WAIT_MS = 1_000;
 
 export const isConcurrencyRefusal = (error: unknown) =>
   error instanceof ClientError && error.code === ErrorCode.CLIENT_ERROR_CODE_MAX_CONCURRENT_SESSIONS_REACHED;
@@ -54,6 +58,7 @@ export class Anam {
   private pendingRemainder: { record: DeliveryRecord; text: string } | undefined;
   /** One delivery-failure resend per answer, never a loop. */
   private resent = false;
+  private resendTimer: ReturnType<typeof setTimeout> | undefined;
   /** User messages already reported. On the instance, not the client, so a session changeover cannot report them again. */
   private reported = new Set<string>();
   private video!: HTMLVideoElement;
@@ -113,6 +118,7 @@ export class Anam {
     // The record stays: the next session speaks its remainder. Its streams are gone.
     this.streams.clear();
     this.pendingInterrupt = undefined;
+    clearTimeout(this.resendTimer);
     await client?.stopStreaming();
   }
 
@@ -126,6 +132,7 @@ export class Anam {
     this.record = newDeliveryRecord();
     this.quiet = true;
     this.resent = false;
+    clearTimeout(this.resendTimer);
     // An interrupt still waiting would stop this answer instead of the last one.
     this.pendingInterrupt = undefined;
     this.pendingRemainder = undefined;
@@ -162,6 +169,7 @@ export class Anam {
   dropAnswer() {
     this.record.dropped = true;
     this.pendingRemainder = undefined;
+    clearTimeout(this.resendTimer);
     // Only while it speaks: an interruption on its way would stop the next answer.
     if (this.quiet || !this.client?.isStreaming()) return;
     if (this.channelOpen) this.client.interruptPersona();
@@ -256,14 +264,20 @@ export class Anam {
       this.report({ type: "anam.undelivered" });
       return;
     }
-    // One resend on a fresh stream. The record's sent text already holds
-    // these words, so only the new stream's own sent grows.
+    // One resend on a fresh stream, after the socket replacement. The
+    // record's sent text already holds these words, so only the new
+    // stream's own sent grows.
     this.resent = true;
-    const stream = this.newStream();
-    streamOf(this.record, stream.getCorrelationId())!.sent = tail;
-    this.quiet = false;
-    stream.streamMessageChunk(tail, false).catch(() => {});
-    if (this.record.complete) this.endMessage();
+    const record = this.record;
+    this.resendTimer = setTimeout(() => {
+      this.resendTimer = undefined;
+      if (this.record !== record || record.dropped || !this.ready) return;
+      const stream = this.newStream();
+      streamOf(record, stream.getCorrelationId())!.sent = tail;
+      this.quiet = false;
+      stream.streamMessageChunk(tail, false).catch(() => {});
+      if (record.complete) this.endMessage();
+    }, RESEND_WAIT_MS);
   }
 
   private listen(client: AnamClient) {
