@@ -97,6 +97,8 @@ export class FakeAnam {
   startTakesMs = 0;
   spoken = "";
   open = 0;
+  // The engine stops answering heartbeats, so talk chunks go unconfirmed and their stream fails.
+  deliveryFails = false;
 
   startSession() {
     // The real Anam goes on counting a session that only the browser has stopped.
@@ -151,7 +153,9 @@ export class FakeAnam {
       const { actionType, payload } = JSON.parse(raw);
       if (actionType === "offer") {
         send("answer", await this.peer.evaluate(([id, offer]) => window.answer(id, offer), [sessionId, payload.connectionDescription]));
-        send("sessionready", {});
+        send("sessionready", { sendsHeartbeatAcks: true });
+      } else if (actionType === "heartbeat") {
+        if (!this.deliveryFails) send("heartbeat", { seq: payload.seq });
       } else if (actionType === "talkstream") {
         if (payload.startOfSpeech) message++;
         waiting.push(payload);
