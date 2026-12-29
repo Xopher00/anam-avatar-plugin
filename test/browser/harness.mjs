@@ -14,6 +14,10 @@ export const defineControlUiPlugin = (plugin) => plugin;`;
 
 const SHORT = [["CHANGE_FROM_MS = 135_000", "CHANGE_FROM_MS = 5_000"], ["CHANGE_LATEST_MS = 170_000", "CHANGE_LATEST_MS = 7_000"], ["minTimeout: 3_000", "minTimeout: 400"]];
 const STALL = [["STALL_NOTICE_MS = 20_000", "STALL_NOTICE_MS = 1_500"]];
+// The data channel opens late, or never: only the event's timing changes.
+const CHANNEL = [["mine(() => this.onChannelOpen())", "mine(() => setTimeout(() => this.onChannelOpen(), 3_000))"]];
+const NO_CHANNEL = [...CHANNEL.map(([from]) => [from, "mine(() => setTimeout(() => this.onChannelOpen(), 60_000))"]),
+  ["CHANNEL_WAIT_MS = 15_000", "CHANNEL_WAIT_MS = 2_000"]];
 
 async function bundle(entry, options, short) {
   const result = await build({
@@ -23,8 +27,8 @@ async function bundle(entry, options, short) {
       setup(b) {
         b.onResolve({ filter: /^openclaw\// }, () => ({ path: "openclaw", namespace: "stub" }));
         b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: SDK_STUB }));
-        if (short) b.onLoad({ filter: /machine\.ts$/ }, ({ path }) => ({ loader: "ts", contents: (short === "stall" ? STALL : SHORT).reduce((text, [from, to]) => {
-          if (!text.includes(from)) throw new Error(`${from} is not in machine.ts`);
+        if (short) b.onLoad({ filter: /(machine|anam)\.ts$/ }, ({ path }) => ({ loader: "ts", contents: (short === "stall" ? STALL : short === "channel" ? CHANNEL : short === "nochannel" ? NO_CHANNEL : SHORT).reduce((text, [from, to]) => {
+          if (!text.includes(from)) return text;
           return text.replace(from, to);
         }, readFileSync(path, "utf8")) }));
       },
@@ -160,8 +164,10 @@ export class FakeAnam {
     const mouth = setInterval(() => {
       const next = waiting.shift();
       if (!next) return;
+      // An engine that never confirms receipt does not speak the chunk either.
+      if (this.deliveryFails) return;
       this.spoken += next.content;
-      void this.tell(sessionId, "speechText", { message_id: `p${sessionId}-${message}`, content_index: 0, content: next.content, role: "persona", end_of_speech: next.endOfSpeech, interrupted: false }).catch(() => {});
+      void this.tell(sessionId, "speechText", { message_id: `p${sessionId}-${message}`, content_index: 0, content: next.content, role: "persona", end_of_speech: next.endOfSpeech, interrupted: false, correlationId: next.correlationId }).catch(() => {});
     }, 60);
     socket.onClose(() => { clearInterval(mouth); this.open--; });
     socket.onMessage(async (raw) => {
@@ -205,7 +211,8 @@ async function chatEndpoint(request, response, asked) {
   }
   for (let i = 0; i < (/long/.test(words) ? 110 : 8); i++) {
     if (turn.cancelled) return;
-    send(`${/long/.test(words) ? "long" : "short"}${i} `);
+    // A long answer is sentences, so a changeover remainder can resume at one.
+    send(/long/.test(words) ? `long${i}. ` : `short${i} `);
     await pause(20);
   }
   turn.finished = true;
@@ -236,14 +243,14 @@ export const test = base.extend({
   built: [async ({}, use) => {
     const page = { format: "iife", tsconfig: "src/call/tsconfig.json" };
     const css = execFileSync("node_modules/.bin/tailwindcss", ["-i", "src/call/styles.css"], { stdio: ["ignore", "pipe", "ignore"] });
-    const [panel, normal, short, stall] = await Promise.all([bundle("src/control-ui.ts", { format: "esm" }), bundle("src/call/main.tsx", page), bundle("src/call/main.tsx", page, true), bundle("src/call/main.tsx", page, "stall")]);
-    await use({ panel, css, normal, short, stall });
+    const [panel, normal, short, stall, channel, nochannel] = await Promise.all([bundle("src/control-ui.ts", { format: "esm" }), bundle("src/call/main.tsx", page), bundle("src/call/main.tsx", page, true), bundle("src/call/main.tsx", page, "stall"), bundle("src/call/main.tsx", page, "channel"), bundle("src/call/main.tsx", page, "nochannel")]);
+    await use({ panel, css, normal, short, stall, channel, nochannel });
     for (const server of servers) { server.closeAllConnections?.(); server.close(); }
   }, { scope: "worker" }],
   call: async ({ browser, viewport, hasTouch, isMobile, userAgent, built, short }, use) => {
     const anam = new FakeAnam(), asked = [], files = {
       "/panel.js": ["text/javascript", built.panel],
-      "/plugins/anam-avatar/call/main.js": ["text/javascript", short === "stall" ? built.stall : short ? built.short : built.normal],
+      "/plugins/anam-avatar/call/main.js": ["text/javascript", short === "stall" ? built.stall : short === "channel" ? built.channel : short === "nochannel" ? built.nochannel : short ? built.short : built.normal],
       "/plugins/anam-avatar/call/main.css": ["text/css", built.css],
     };
     const port = await listen(site(files, asked, anam));
