@@ -88,9 +88,12 @@ export class Anam {
     }
   }
 
+  private connecting: AnamClient | undefined;
+
   async start(token: string, muted: boolean) {
     const client = this.makeClient(token);
     this.client = client;
+    this.connecting = client;
     this.channelOpen = false;
     clearTimeout(this.channelTimer);
     // Interrupts and the changeover remainder ride the data channel. A session
@@ -105,9 +108,11 @@ export class Anam {
     try {
       await client.streamToVideoElement(this.video.id);
     } catch (error) {
+      if (this.connecting === client) this.connecting = undefined;
       if (this.client === client) this.client = undefined;
       throw error;
     }
+    if (this.connecting === client) this.connecting = undefined;
     if (this.client === client) return;
     // Hung up while it connected: at that moment the SDK had nothing to stop yet.
     const sessionId = client.getActiveSessionId();
@@ -126,7 +131,8 @@ export class Anam {
     this.streams.clear();
     this.pendingInterrupt = undefined;
     clearTimeout(this.resendTimer);
-    await client?.stopStreaming();
+    // Still connecting: start() stops it when it lands; the SDK has nothing yet.
+    if (client && this.connecting !== client) await client.stopStreaming();
   }
 
   mute(muted: boolean) {
