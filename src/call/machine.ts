@@ -1,5 +1,6 @@
 import pRetry from "p-retry";
-import { and, assign, fromPromise, setup, stateIn } from "xstate";
+import { and, assign, emit, fromPromise, setup, stateIn } from "xstate";
+import type { RealtimeVoiceAdapter } from "@assistant-ui/react";
 import type { Remote } from "comlink";
 import { CallTiming } from "../call-timing.js";
 import type { AgentEvent, Host, Orientation, SessionToken } from "../host.js";
@@ -10,6 +11,7 @@ import { Anam, isConcurrencyRefusal, type AnamReport, type Microphone } from "./
 // Anam's free plan ends a session at 180 s. From 135 s the change waits for a pause, until 170 s.
 const CHANGE_FROM_MS = 135_000;
 const CHANGE_LATEST_MS = 170_000;
+const TOKEN_AHEAD_MS = 30_000;
 const IDLE_MS = 300_000;
 const NO_PICTURE_MS = 45_000;
 const END_AT_SUPPLY_MS = 5_000;
@@ -18,7 +20,9 @@ const TOKEN_MAX_AGE_MS = 50 * 60_000;
 // A session that closes sooner is not replaced, so a broken service cannot use up tokens.
 const HEALTHY_SESSION_MS = 60_000;
 
-export interface Line { id: string; role: "user" | "assistant"; text: string; typed?: boolean }
+export type Persona = Pick<PersonaRecord, "id" | "label" | "agentId">;
+
+export type Transcript = { type: "transcript" } & RealtimeVoiceAdapter.TranscriptItem;
 
 type AnswerEvent =
   | { type: "answer.text"; piece: string }
@@ -28,11 +32,11 @@ type AnswerEvent =
 export type CallEvent =
   | AnamReport
   | AnswerEvent
-  | { type: "choose"; persona: PersonaRecord }
+  | { type: "choose"; persona: { id: string } }
   | { type: "token"; held: Held; token?: SessionToken }
-  | { type: "start"; persona: PersonaRecord; sessionKey: string }
+  | { type: "start"; persona: Persona; sessionKey: string }
   | { type: "tap" }
-  | { type: "type"; id: string; text: string }
+  | { type: "type"; text: string }
   | { type: "cancel" }
   | { type: "mute"; muted: boolean }
   | { type: "end"; reason: string }
@@ -50,9 +54,9 @@ interface Context {
   orientation: () => Orientation;
   /** The shape of the pictures asked for last. */
   shape: Orientation;
-  persona?: PersonaRecord;
+  persona?: Persona;
   sessionKey: string;
-  lines: Line[];
+  reply: string;
   muted: boolean;
   microphone: Microphone;
   hearing: boolean;
@@ -77,7 +81,7 @@ const usable = (held: Held | undefined, personaId: string, orientation: Orientat
   held?.personaId === personaId && held.orientation === orientation && Date.now() - held.at < TOKEN_MAX_AGE_MS;
 
 const machine = setup({
-  types: { context: {} as Context, events: {} as CallEvent, input: {} as Input & { report: (event: CallEvent) => void } },
+  types: { context: {} as Context, events: {} as CallEvent, emitted: {} as Transcript, input: {} as Input & { report: (event: CallEvent) => void } },
   actors: {
     open: fromPromise(async ({ input, signal }: { input: Context; signal: AbortSignal }) => {
       const { host, anam, timing, muted } = input;
@@ -119,37 +123,25 @@ const machine = setup({
       return { held, shape: orientation, ...(chosen ? { idleVideoUrl: undefined, faceState: undefined } : {}) };
     }),
     ask: ({ context, self, event }) => {
-      const words = event.type === "anam.heard" || event.type === "type" ? event.text : "";
+      if (event.type !== "anam.heard" && event.type !== "type") return;
       const turn = context.timing.startTurn(event.type === "type" ? "typed" : "spoken");
       if (event.type === "type") context.anam.dropAnswer();
       context.anam.startAnswer();
-      context.agent.ask(words, { agentId: context.persona!.agentId, sessionKey: context.sessionKey }, {
+      context.agent.ask(event.text, { agentId: context.persona!.agentId, sessionKey: context.sessionKey }, {
         accepted: () => context.timing.turnStep("acceptedMs", turn),
         text: (piece) => self.send({ type: "answer.text", piece }),
         done: () => self.send({ type: "answer.done" }),
         failed: (message) => self.send({ type: "answer.failed", message }),
       });
     },
-    addWords: assign(({ context, event }) => {
-      if (event.type !== "anam.heard" && event.type !== "type") return {};
-      const line: Line = event.type === "type"
-        ? { id: event.id, role: "user", text: event.text, typed: true }
-        : { id: crypto.randomUUID(), role: "user", text: event.text };
-      return { lines: [...context.lines, line], tool: undefined, approval: false, notice: "" };
-    }),
+    newTurn: assign({ reply: "", notice: "" }),
     say: ({ context, event }) => {
       if (event.type !== "answer.text") return;
       context.timing.turnStep("firstTextMs");
       context.anam.say(event.piece);
     },
-    addAnswer: assign(({ context, event }) => {
-      if (event.type !== "answer.text") return {};
-      const last = context.lines.at(-1);
-      const lines = last?.role === "assistant"
-        ? [...context.lines.slice(0, -1), { ...last, text: last.text + event.piece }]
-        : [...context.lines, { id: crypto.randomUUID(), role: "assistant" as const, text: event.piece }];
-      return { lines };
-    }),
+    showReply: emit(({ context }): Transcript => ({ type: "transcript", role: "assistant", text: context.reply })),
+    endReply: emit(({ context }): Transcript => ({ type: "transcript", role: "assistant", text: context.reply, isFinal: true })),
     cancelAnswer: ({ context }) => {
       context.agent.cancel();
       context.anam.dropAnswer();
@@ -177,9 +169,12 @@ const machine = setup({
   },
   guards: {
     healthy: ({ context }) => context.readyAt > 0 && Date.now() - context.readyAt >= HEALTHY_SESSION_MS,
+    ofThisChat: ({ context, event }) => event.type === "agent" && event.event.sessionKey === context.sessionKey,
+    toolStarts: ({ event }) => event.type === "agent" && event.event.stream === "item" && !!event.event.data?.name && event.event.data.phase !== "end",
     nobodySpeaks: and([stateIn({ call: { turn: "listening" } }), ({ context }) => !context.hearing]),
   },
   delays: {
+    untilToken: ({ context }) => Math.max(0, context.readyAt + CHANGE_FROM_MS - TOKEN_AHEAD_MS - Date.now()),
     untilChange: ({ context }) => Math.max(0, context.readyAt + CHANGE_FROM_MS - Date.now()),
     untilLatest: ({ context }) => Math.max(0, context.readyAt + CHANGE_LATEST_MS - Date.now()),
     idle: IDLE_MS,
@@ -196,17 +191,20 @@ export const callMachine = machine.createMachine({
     anam: new Anam(input.report),
     agent: new Agent(),
     timing: new CallTiming(Date.now, (text) => void input.host.log(text)),
-    sessionKey: "", lines: [], muted: false, approval: false,
+    sessionKey: "", reply: "", muted: false, approval: false,
     startedAt: 0, readyAt: 0, sessionId: "", sessionIds: [], changeReason: "", notice: "",
   }),
   initial: "idle",
   on: {
     token: {
       guard: ({ context, event }) => context.held === event.held,
-      actions: assign(({ event: { token } }) => (token
-        ? { idleVideoUrl: token.idleVideoUrl, faceState: token.faceState }
+      // In a call the picture stays: a new address for it would load it again while it covers a change.
+      actions: assign(({ context, event: { token } }) => (token
+        ? { idleVideoUrl: context.idleVideoUrl ?? token.idleVideoUrl, faceState: token.faceState }
         : { held: undefined })),
     },
+    "anam.warning": { actions: ({ context, event }) => void context.host.log(`Anam warns: ${event.text}`) },
+    "anam.overtaken": { actions: ({ context, event }) => void context.host.endSession(event.sessionId).catch(() => {}) },
     mute: {
       actions: [
         assign({ muted: ({ event }) => event.muted }),
@@ -227,7 +225,7 @@ export const callMachine = machine.createMachine({
         start: {
           target: "call",
           actions: assign(({ event }) => ({
-            persona: event.persona, sessionKey: event.sessionKey, lines: [], notice: "", muted: false, microphone: {}, tool: undefined, approval: false,
+            persona: event.persona, sessionKey: event.sessionKey, reply: "", notice: "", muted: false, microphone: {}, tool: undefined, approval: false,
             startedAt: Date.now(), readyAt: 0, sessionId: "", sessionIds: [], changeReason: "call start",
           })),
         },
@@ -263,7 +261,10 @@ export const callMachine = machine.createMachine({
             live: {
               entry: ["recordStart", ({ context }) => context.timing.changeStep("pictureMs")],
               initial: "steady",
-              after: { untilLatest: { target: "closing", actions: assign({ changeReason: "no pause found" }) } },
+              after: {
+                untilToken: { actions: "hold" },
+                untilLatest: { target: "closing", actions: assign({ changeReason: "no pause found" }) },
+              },
               states: {
                 steady: { after: { untilChange: [
                   { guard: "nobodySpeaks", target: "#closing", actions: assign({ changeReason: "in a pause" }) },
@@ -298,23 +299,34 @@ export const callMachine = machine.createMachine({
         turn: {
           initial: "listening",
           on: {
-            "anam.heard": { target: ".thinking", actions: ["addWords", "ask"] },
-            type: { target: ".thinking", actions: ["addWords", "ask"] },
-            cancel: { target: ".listening", actions: "cancelAnswer" },
+            "anam.heard": {
+              target: ".thinking",
+              actions: [emit(({ event }) => ({ type: "transcript", role: "user", text: event.text, isFinal: true })), "newTurn", "ask"],
+            },
+            type: { target: ".thinking", actions: ["newTurn", "ask"] },
+            agent: {
+              guard: and(["ofThisChat", "toolStarts"]), target: ".thinking",
+              actions: assign({ tool: ({ event }) => event.event.data?.name }),
+            },
+            "anam.undelivered": { target: ".listening", actions: assign({ notice: "Part of the answer was not spoken. It is in the chat." }) },
+            cancel: { target: ".listening", actions: ["cancelAnswer", "endReply"] },
             "anam.speechStarted": { actions: [assign({ hearing: true }), ({ context }) => context.timing.speechStarted()] },
             "anam.speechEnded": { actions: [assign({ hearing: false }), ({ context }) => context.timing.speechEnded()] },
-            "answer.failed": { target: ".listening", actions: assign({ notice: ({ event }) => `No answer: ${event.message}` }) },
-            "answer.text": { actions: ["say", "addAnswer"] },
-            "answer.done": { actions: ({ context }) => context.anam.completeAnswer() },
+            "answer.failed": {
+              target: ".listening",
+              actions: ["endReply", assign({ notice: ({ event }) => `No answer: ${event.message}`, tool: undefined, approval: false })],
+            },
+            "answer.text": { actions: ["say", assign({ reply: ({ context, event }) => context.reply + event.piece }), "showReply"] },
+            "answer.done": { actions: ["endReply", assign({ tool: undefined, approval: false }), ({ context }) => context.anam.completeAnswer()] },
           },
           states: {
-            listening: {},
+            listening: { on: { "anam.speaks": "speaking" } },
             thinking: {
               on: {
                 "anam.speaks": { target: "speaking", actions: ({ context }) => context.timing.personaSpeaks() },
                 "anam.spoken": "listening",
                 agent: {
-                  guard: ({ context, event }) => event.event.sessionKey === context.sessionKey,
+                  guard: "ofThisChat",
                   actions: assign(({ event }) => {
                     const { stream, data } = event.event;
                     if (stream === "lifecycle" && data?.phase === "waiting-approval") return { approval: true };
@@ -328,13 +340,8 @@ export const callMachine = machine.createMachine({
             speaking: {
               on: {
                 "anam.spoken": "listening",
+                "anam.pauses": "thinking",
                 "anam.interrupted": "listening",
-                agent: {
-                  guard: ({ context, event }) => event.event.sessionKey === context.sessionKey
-                    && event.event.stream === "item" && !!event.event.data?.name && event.event.data.phase !== "end",
-                  target: "thinking",
-                  actions: assign({ tool: ({ event }) => event.event.data?.name }),
-                },
               },
             },
           },
@@ -347,7 +354,8 @@ export const callMachine = machine.createMachine({
               on: {
                 "anam.speechStarted": { target: "active", reenter: true },
                 "anam.speaks": { target: "active", reenter: true },
-                type: { target: "active", reenter: true },
+                agent: { guard: and(["ofThisChat", "toolStarts"]), actions: ({ context }) => context.anam.endMessage() },
+                type:{ target: "active", reenter: true },
               },
             },
           },

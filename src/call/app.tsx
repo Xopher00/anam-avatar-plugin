@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { AssistantRuntimeProvider, useExternalStoreRuntime, type ThreadMessage, type ThreadMessageLike } from "@assistant-ui/react";
+import { AssistantRuntimeProvider, useExternalStoreRuntime, type ThreadMessage } from "@assistant-ui/react";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { useMachine } from "@xstate/react";
 import { proxy, type Remote } from "comlink";
@@ -15,7 +15,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { Host, Opening } from "../host.js";
 import type { PersonaRecord } from "../personas.js";
 import { VERSION } from "../version.js";
-import { callMachine, type CallEvent, type Line } from "./machine.js";
+import { callMachine, type CallEvent, type Persona } from "./machine.js";
 import { PersonaSheet } from "./persona-form.js";
 import { PictureBox, onOrientation, orientation } from "./picture-box.js";
 import { CallVoice } from "./voice.js";
@@ -27,36 +27,52 @@ const FACE_NOTES: Record<string, string> = {
   stock: "Stock face: no face of its own has been made for this persona yet.",
 };
 
-const toMessage = ({ id, role, text, typed }: Line): ThreadMessageLike =>
-  ({ id, role, content: [{ type: "text", text }], metadata: typed ? {} : { modality: "voice" } });
-const textOf = ({ content }: Pick<ThreadMessage, "content">) =>
-  content.map((part) => (part.type === "text" ? part.text : "")).join("");
+// assistant-ui keeps the words of a call itself.
+const NO_MESSAGES: ThreadMessage[] = [];
+
+function lastPersona(): Persona | undefined {
+  try {
+    const { id, label, agentId } = JSON.parse(localStorage.getItem(LAST_PERSONA) ?? "") as Partial<Persona>;
+    return id && label && agentId ? { id, label, agentId } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function whyUnusable(chosen: Persona | undefined, record: PersonaRecord | undefined, agentIds: string[] | undefined, loading: boolean) {
+  if (loading || (chosen && !agentIds)) return "The personas are still loading.";
+  if (!chosen) return "There is no persona to call. Create one with +.";
+  if (record && !record.enabled) return `${chosen.label} is switched off. Edit it to switch it on.`;
+  if (!agentIds!.includes(chosen.agentId)) return `${chosen.label} is answered by the agent "${chosen.agentId}", and OpenClaw has no such agent.`;
+  return "";
+}
 
 function usePersonas(host: Remote<Host>, chatAgent: string) {
-  const [chosenId, setChosenId] = useState(() => localStorage.getItem(LAST_PERSONA) ?? "");
-  const { data: [personas, agentIds] = [[], []], error, isPending, refetch } = useQuery({
-    queryKey: ["personas"], queryFn: () => Promise.all([host.personas(), host.agentIds()]), staleTime: Infinity,
-  });
-  const problem = isPending ? "The personas are still loading." : error ? `The personas could not be loaded: ${error.message}` : "";
-  const enabled = personas.filter((persona) => persona.enabled);
-  const chosen = personas.find(({ id }) => id === chosenId)
+  // The supply takes some seconds for its list, and a call to the last persona need not wait for it.
+  const [last, setLast] = useState(lastPersona);
+  const list = useQuery({ queryKey: ["personas"], queryFn: () => host.personas(), staleTime: Infinity });
+  const agents = useQuery({ queryKey: ["agents"], queryFn: () => host.agentIds(), staleTime: Infinity });
+  const personas = list.data ?? [], enabled = personas.filter((persona) => persona.enabled);
+  const record = personas.find(({ id }) => id === last?.id)
     ?? enabled.find(({ id }) => id === chatAgent) ?? enabled.find(({ agentId }) => agentId === chatAgent) ?? enabled[0];
-  const choose = (id: string) => {
-    localStorage.setItem(LAST_PERSONA, id);
-    setChosenId(id);
+  const chosen: Persona | undefined = list.isSuccess ? record : last;
+  const choose = ({ id, label, agentId }: Persona) => {
+    localStorage.setItem(LAST_PERSONA, JSON.stringify({ id, label, agentId }));
+    setLast({ id, label, agentId });
   };
-  const unusable = problem
-    || (!chosen ? "There is no persona to call. Create one with +." : "")
-    || (!chosen!.enabled ? `${chosen!.label} is switched off. Edit it to switch it on.` : "")
-    || (!agentIds.includes(chosen!.agentId) ? `${chosen!.label} is answered by the agent "${chosen!.agentId}", and OpenClaw has no such agent.` : "");
-  return { personas, agentIds, chosen, choose, unusable, refetch };
+  const failed = agents.error ?? (chosen ? null : list.error);
+  const unusable = failed ? `The personas could not be loaded: ${failed.message}`
+    : whyUnusable(chosen, record, agents.data, list.isPending && !last);
+  return { personas, agentIds: agents.data ?? [], record, chosen, choose, unusable, refetch: list.refetch };
 }
 
 function useCall(host: Remote<Host>) {
   const send = useRef<(event: CallEvent) => void>(() => {});
-  const [state, dispatch] = useMachine(callMachine, { input: { host, orientation, report: (event) => send.current(event) } });
+  const [state, dispatch, actor] = useMachine(callMachine, { input: { host, orientation, report: (event) => send.current(event) } });
   send.current = dispatch;
-  useEffect(() => { void host.onAgentEvent(proxy((event) => send.current({ type: "agent", event }))); }, [host]);
+  useEffect(() => {
+    void host.onAgentEvent(proxy((event) => send.current({ type: "agent", event })));
+  }, [host]);
 
   const { context } = state;
   const inCall = state.matches("call");
@@ -77,15 +93,19 @@ function useCall(host: Remote<Host>) {
     : stream ? "Listening" : "Waiting for the microphone";
   const bars: "connecting" | "listening" | "speaking" | "thinking" =
     !live ? "connecting" : hearing ? "listening" : thinking ? "thinking" : speaking ? "speaking" : "listening";
-  return { context, dispatch, inCall, live, speaking, answering: thinking || speaking, waitingForTap, status, bars };
+  return { context, dispatch, actor, inCall, live, speaking, answering: thinking || speaking, waitingForTap, status, bars };
 }
 
 function Personas({ personas, chosen, choose, edit }: {
-  personas: PersonaRecord[]; chosen?: PersonaRecord; choose(id: string): void; edit(persona?: PersonaRecord): void;
+  personas: PersonaRecord[]; chosen?: PersonaRecord; choose(persona: Persona): void; edit(persona?: PersonaRecord): void;
 }) {
+  const pick = (picked: string) => {
+    const persona = personas.find(({ id }) => id === picked);
+    if (persona) choose(persona);
+  };
   return (
     <nav aria-label="Personas" className="flex max-w-full items-center gap-2">
-      <ToggleGroup type="single" variant="outline" size="lg" spacing={2} value={chosen?.id ?? ""} onValueChange={(id) => { if (id) choose(id); }} className="min-w-0 overflow-x-auto">
+      <ToggleGroup type="single" variant="outline" size="lg" spacing={2} value={chosen?.id ?? ""} onValueChange={pick} className="min-w-0 overflow-x-auto">
         {personas.map(({ id, label, enabled }) => <ToggleGroupItem key={id} value={id} className={cn(!enabled && "opacity-50")}>{label}</ToggleGroupItem>)}
       </ToggleGroup>
       {chosen && <Button size="icon-lg" variant="ghost" aria-label="Edit this persona" onClick={() => edit(chosen)}><PencilIcon /></Button>}
@@ -116,15 +136,17 @@ function ChatSheet({ open, onClose, upright, name, status }: { open: boolean; on
 }
 
 function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
-  const { context, dispatch, inCall, live, speaking, answering, waitingForTap, status, bars } = useCall(host);
+  const { context, dispatch, actor, inCall, live, speaking, answering, waitingForTap, status, bars } = useCall(host);
   const chatAgent = /^agent:([^:]+):/.exec(opening.chatKey ?? "")?.[1];
-  const { personas, agentIds, chosen, choose, unusable, refetch } = usePersonas(host, chatAgent ?? "main");
+  const { personas, agentIds, record, chosen, choose, unusable, refetch } = usePersonas(host, chatAgent ?? "main");
   const [editing, setEditing] = useState<{ persona?: PersonaRecord }>();
   const [chatOpen, setChatOpen] = useState(false);
   const heldAs = useSyncExternalStore(onOrientation, orientation);
 
-  // Also after an edit, which gives a new record: the token held has the old face and voice.
-  useEffect(() => { if (chosen?.enabled) dispatch({ type: "choose", persona: chosen }); }, [chosen, heldAs]);
+  // Also after an edit: the token held has the old face and voice.
+  const [edits, setEdits] = useState(0);
+  const callable = chosen && record?.enabled !== false ? chosen.id : undefined;
+  useEffect(() => { if (callable) dispatch({ type: "choose", persona: { id: callable } }); }, [callable, edits, heldAs]);
 
   const [voice] = useState(() => new CallVoice(dispatch));
   voice.start = () => {
@@ -134,14 +156,15 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
   };
   useEffect(() => voice.show({ inCall, live, speaking }), [inCall, live, speaking]);
 
-  const type = (message: ThreadMessage) => dispatch({ type: "type", id: message.id, text: textOf(message) });
+  useEffect(() => {
+    const { unsubscribe } = actor.on("transcript", (words) => voice.write(words));
+    return unsubscribe;
+  }, [actor, voice]);
+
   const runtime = useExternalStoreRuntime({
-    messages: context.lines,
-    convertMessage: toMessage,
-    isRunning: answering,
+    messages: NO_MESSAGES,
     isDisabled: !inCall,
     adapters: { voice },
-    onVoiceTranscript: type,
     onNew: async () => {},
   });
 
@@ -162,7 +185,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
     <AssistantRuntimeProvider runtime={runtime}>
       <div className={cn("flex min-h-0 flex-1 flex-col", chatOpen && inCall && !upright && "sm:pr-[28rem]")}>
         <div className="flex min-h-0 flex-1 justify-center p-2">
-          <PictureBox shape={context.shape} live={live} idleVideoUrl={context.idleVideoUrl} onVideo={(video) => context.anam.showIn(video)}>
+          <PictureBox shape={context.shape} inCall={inCall} live={live} idleVideoUrl={context.idleVideoUrl} onVideo={(video) => context.anam.showIn(video)}>
             {waitingForTap && (
               <Button size="lg" className="absolute top-1/2 left-1/2 h-14 -translate-1/2 rounded-full px-8 text-lg" onClick={() => dispatch({ type: "tap" })}>
                 <Volume2Icon />Tap to start
@@ -186,7 +209,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
             </div>
           ) : (
             <>
-              <Personas personas={personas} chosen={chosen} choose={choose} edit={(persona) => setEditing({ persona })} />
+              <Personas personas={personas} chosen={record}choose={choose} edit={(persona) => setEditing({ persona })} />
               {!unusable && <div className="[&_button]:h-12 [&_button]:rounded-full [&_button]:px-8 [&_button]:text-base"><VoiceConnectButton /></div>}
             </>
           )}
@@ -194,7 +217,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
       </div>
       <ChatSheet open={chatOpen && inCall} onClose={() => setChatOpen(false)} upright={upright} name={chosen?.label ?? ""} status={status} />
       <PersonaSheet open={!!editing} onClose={() => setEditing(undefined)} host={host} agentIds={agentIds} persona={editing?.persona}
-        onSaved={(saved) => { setEditing(undefined); choose(saved.id); void refetch(); }} />
+        onSaved={(saved) => { setEditing(undefined); choose(saved); setEdits((count) => count + 1); void refetch(); }} />
     </AssistantRuntimeProvider>
   );
 }
