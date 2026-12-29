@@ -190,6 +190,37 @@ test("both pictures fill one box of the screen's shape, and the keyboard leaves 
   expect((await box.boundingBox()).height).toBeGreaterThan((await box.boundingBox()).width);
 });
 
+test.describe("an answer that never comes", () => {
+  test.use({ short: "stall" });
+
+  test("shows a still-working notice, logs it, and the next words are answered", async ({ call }) => {
+    await call.open();
+    await call.press("Connect");
+    await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
+    await call.anam.hears("this never answers");
+    await expect(call.frame.getByText("Still working…")).toBeVisible({ timeout: 10_000 });
+    expect(call.asked[0].cancelled).toBe(false);
+    await expect.poll(async () => (await call.lines()).some((line) => line.startsWith("turn still working"))).toBe(true);
+    await call.anam.hears("a short one");
+    await expect.poll(() => call.anam.spoken.endsWith(SHORT), { timeout: 20_000 }).toBe(true);
+    await expect(call.frame.getByText("Still working…")).toBeHidden();
+  });
+
+  test("no notice while an approval is waiting", async ({ call }) => {
+    await call.open();
+    await call.press("Connect");
+    await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
+    await call.anam.hears("this never answers");
+    await call.agentEvent("lifecycle", { phase: "waiting-approval" });
+    await call.page.waitForTimeout(2_500);
+    await expect(call.frame.getByText("Still working…")).toBeHidden();
+    expect(call.asked[0].cancelled).toBe(false);
+    await call.agentEvent("lifecycle", { phase: "approval-resolved" });
+    await call.anam.hears("a short one");
+    await expect.poll(() => call.anam.spoken.endsWith(SHORT), { timeout: 20_000 }).toBe(true);
+  });
+});
+
 test.describe("a change of session", () => {
   test.use({ short: true });
 
