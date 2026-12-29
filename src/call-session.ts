@@ -1,6 +1,7 @@
 // Anam hears, speaks and handles interruption; OpenClaw runs the agent.
 // This carries words between them and changes the Anam session in time.
 import { formatClock } from "./call-logic.js";
+import { CallTiming } from "./call-timing.js";
 
 // Anam's free plan ends a session at 180 s.
 const PREFETCH_AT_MS = 120_000;
@@ -50,6 +51,11 @@ export interface FrameMessage {
   reason?: string;
   message?: string;
   text?: string;
+  /** Anam's error code, when its SDK gave one. */
+  code?: string;
+  cover?: string;
+  loopMovingMs?: number;
+  loopReady?: number;
 }
 
 export type Orientation = "portrait" | "landscape";
@@ -115,7 +121,11 @@ export class CallSession {
   /** What the agent wrote while no session was connected. */
   private pending = { text: "", end: false };
 
-  constructor(private deps: CallDeps) {}
+  private timing: CallTiming;
+
+  constructor(private deps: CallDeps) {
+    this.timing = new CallTiming(() => deps.clock.now(), (text) => deps.log(text));
+  }
 
   get active(): boolean { return this.state !== "off"; }
 
@@ -144,14 +154,14 @@ export class CallSession {
     this.setState("connecting");
     this.deps.onStatus("Connecting…");
     this.deps.onCaption("");
-    void this.open();
+    void this.open("call start");
     this.tick();
   }
 
   type(text: string) {
     if (this.state !== "live") return;
     this.deps.toFrame({ type: "anam:interrupt" });
-    this.words(text);
+    this.words(text, "typed");
   }
 
   /** The agent goes on with its work; the answer lands in the chat. */
@@ -163,6 +173,8 @@ export class CallSession {
     this.deps.clock.clear(this.retryTimer);
     this.deps.toFrame({ type: "anam:stop" });
     void this.endAtAnam();
+    this.timing.endTurn("call ended");
+    this.timing.endChange("call ended");
     this.deps.log(`call ended: ${reason}`);
     this.setState("off");
     this.deps.onStatus(`Call ended (${reason})`);
@@ -176,15 +188,24 @@ export class CallSession {
 
   frameMessage(message: FrameMessage) {
     if (!this.active) return;
+    if (message.type === "anam:old-closed") return this.timing.changeStep("oldClosedMs");
+    if (message.type === "anam:picture") {
+      const { cover, loopMovingMs, loopReady } = message;
+      return this.timing.changeStep("pictureMs", { cover, loopMovingMs, loopReady });
+    }
     // Words can cross with a change of session.
     if (message.session !== this.session && message.type !== "anam:user") return;
     switch (message.type) {
       case "anam:connected": return this.onConnected(message.sessionId ?? "");
       case "anam:closed": return this.onClosed(message.reason ?? "closed");
-      case "anam:error": return this.onError(message.message ?? "unknown error");
-      case "anam:speech-started": return this.heard(true);
+      case "anam:error": return this.onError(message.message ?? "unknown error", message.code);
+      case "anam:speech-started":
+        this.timing.speechStarted();
+        return this.heard(true);
+      case "anam:speech-ended": return this.timing.speechEnded();
+      case "anam:persona-speaks": return this.timing.personaSpeaks();
       case "anam:message-done": return this.heard(false);
-      case "anam:user": return this.words(message.text ?? "");
+      case "anam:user": return this.words(message.text ?? "", "spoken");
       case "anam:not-delivered": return this.deps.onCaption("Part of the reply was not spoken. It is in the chat.");
     }
   }
@@ -213,18 +234,21 @@ export class CallSession {
     this.lastActivity = this.deps.clock.now();
   }
 
-  private words(text: string) {
+  private words(text: string, input: "spoken" | "typed") {
     this.lastActivity = this.deps.clock.now();
     this.deps.onCaption(`You: ${text}`);
     if (isStop(text)) {
       this.awaiting = "";
+      this.timing.endTurn("stopped");
       this.deps.stopAgent().catch((error) => this.deps.onCaption(messageOf(error)));
       return;
     }
     const runId = crypto.randomUUID();
     this.awaiting = runId;
-    this.deps.send(runId, text).catch((error) => {
+    const turn = this.timing.startTurn(input);
+    this.deps.send(runId, text).then(() => this.timing.turnStep("acceptedMs", turn), (error) => {
       if (this.awaiting === runId) this.awaiting = "";
+      this.timing.endTurn("not sent", turn);
       this.deps.onCaption(`Not sent: ${messageOf(error)}`);
     });
   }
@@ -235,6 +259,7 @@ export class CallSession {
   }
 
   private speak(text: string, end = false) {
+    if (text) this.timing.turnStep("firstTextMs");
     if (!this.connected) {
       this.pending = { text: this.pending.text + text, end };
       return;
@@ -248,13 +273,16 @@ export class CallSession {
   }
 
   /** Anam allows one session, so the old one is ended before the next starts. */
-  private async open() {
+  private async open(reason: string) {
     const mine = ++this.session;
     this.connected = this.busy = false;
     this.since = this.deps.clock.now();
+    this.timing.startChange(reason);
+    const hadSession = this.anamSessionId !== "";
     this.deps.toFrame({ type: "anam:stop" });
     await this.endAtAnam();
     if (mine !== this.session) return;
+    if (hadSession) this.timing.changeStep("supplyEndedMs");
     let token: SessionToken;
     try {
       token = await this.takeToken();
@@ -263,11 +291,13 @@ export class CallSession {
       return;
     }
     if (mine !== this.session) return;
+    this.timing.changeStep("tokenMs");
     this.deps.onFace(token.faceState);
     this.deps.toFrame({ type: "anam:start", token: token.sessionToken, session: mine, muted: this.muted });
   }
 
   private onConnected(sessionId: string) {
+    this.timing.changeStep("readyMs");
     this.connected = true;
     this.since = this.deps.clock.now();
     this.refusals = 0;
@@ -287,24 +317,25 @@ export class CallSession {
     const age = this.connected ? this.deps.clock.now() - this.since : 0;
     this.deps.log(`Anam closed the session after ${Math.round(age / 1000)}s: ${reason}`);
     if (age < HEALTHY_SESSION_MS) return this.end(reason);
-    this.change();
+    this.change(`closed by Anam: ${reason}`);
   }
 
-  private onError(message: string) {
+  private onError(message: string, code = "no code") {
     this.deps.log(`frame error: ${message}`);
     if (this.connected) return this.deps.onCaption(message);
+    this.timing.endChange("start failed", { error: code });
     if (!REFUSED.test(message) || this.refusals >= REFUSED_WAITS_MS.length) return this.end(message);
     // Anything more from the refused session is ignored.
     this.session++;
     this.deps.onStatus("One moment…");
     const wait = REFUSED_WAITS_MS[this.refusals++];
     this.since = this.deps.clock.now() + wait;
-    this.retryTimer = this.deps.clock.set(() => void this.open(), wait);
+    this.retryTimer = this.deps.clock.set(() => void this.open(`refused, tried again after ${wait / 1000}s`), wait);
   }
 
-  private change() {
+  private change(reason: string) {
     this.deps.onStatus("One moment…");
-    void this.open();
+    void this.open(reason);
   }
 
   private tick() {
@@ -319,8 +350,9 @@ export class CallSession {
     }
     if (age >= PREFETCH_AT_MS) this.held ??= this.mint();
     if (age >= CHANGE_LATEST_MS || (age >= CHANGE_FROM_MS && !this.busy)) {
-      this.deps.log(`changing session after ${Math.round(age / 1000)}s${this.busy ? " (no pause found)" : ""}`);
-      return this.change();
+      const reason = `after ${Math.round(age / 1000)}s${this.busy ? " (no pause found)" : ""}`;
+      this.deps.log(`changing session ${reason}`);
+      return this.change(reason);
     }
     this.deps.onStatus(`Live ${formatClock(now - this.startedAt)} · idle ends in ${formatClock(idleLeft)} of silence`);
   }
