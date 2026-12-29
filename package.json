@@ -1,6 +1,6 @@
 {
   "name": "openclaw-plugin-anam-avatar",
-  "version": "0.5.3-b26d295",
+  "version": "0.5.3-8e4d908",
   "type": "module",
   "private": true,
   "scripts": {
@@ -15,9 +15,6 @@
     "openclaw.plugin.json",
     "README.md"
   ],
-  "peerDependencies": {
-    "openclaw": ">=2026.12.15"
-  },
   "dependencies": {
     "@anam-ai/js-sdk": "^4.31.0",
     "typebox": "^1.4.10"
