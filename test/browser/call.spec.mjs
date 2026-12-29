@@ -46,7 +46,7 @@ test("a turn is asked in the chat, spoken and written; a tool shows; new words c
   await call.agentEvent("item", { phase: "start", name: "exec" });
   await expect(call.status).toHaveText("Working: exec");
   await call.agentEvent("item", { phase: "end", name: "exec" });
-  await expect(call.status).toHaveText("Speaking");
+  await expect.poll(() => call.anam.spoken).toBe(SHORT + SHORT);
   await expect(call.status).toHaveText("Listening");
 
   await call.anam.hears("a long answer");
@@ -84,6 +84,27 @@ test.describe("a change of session", () => {
     expect((await call.lines()).filter((line) => line.startsWith("start refused"))).toHaveLength(1);
   });
 });
+
+// The owner left a running call and could not make the next one: Anam still counted the first.
+for (const [how, leave] of [
+  ["leaving the call page", (page) => page.evaluate(() => { window.shown.dispose(); window.openCall(); })],
+  ["a tab the phone has killed", async (page) => {
+    await page.evaluate(() => addEventListener("pagehide", (event) => event.stopImmediatePropagation(), true));
+    await page.reload();
+  }],
+]) {
+  test(`the next call starts after ${how}`, async ({ call }) => {
+    await call.open();
+    await call.press("Start call");
+    await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
+    await leave(call.page);
+    await call.press("Start call");
+    await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
+    expect(call.anam.sessions).toBe(2);
+    expect((await call.lines()).filter((line) => line.startsWith("start refused"))).toEqual([]);
+    if (how === "leaving the call page") expect((await call.records()).map(({ kind }) => kind)).toEqual(["start", "end", "start"]);
+  });
+}
 
 test("the side panel gives the call its full width", async ({ call }) => {
   await call.open("panel");
