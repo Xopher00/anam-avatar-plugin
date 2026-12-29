@@ -6426,8 +6426,10 @@
       client = null;
       listeners = [];
       stream = void 0;
-      await old?.stopStreaming().catch(() => {
+      if (!old) return;
+      await old.stopStreaming().catch(() => {
       });
+      deps.post({ type: "anam:old-closed" });
     }
     function subscribe(target, post) {
       const listen = (event, cb) => {
@@ -6450,6 +6452,13 @@
       listen(ev.SESSION_READY, (sessionId) => post({ type: "anam:connected", sessionId }));
       listen(ev.CONNECTION_CLOSED, (reason, details) => post({ type: "anam:closed", reason: details ? `${reason}: ${details}` : reason }));
       listen(ev.USER_SPEECH_STARTED, () => post({ type: "anam:speech-started" }));
+      listen(ev.USER_SPEECH_ENDED, () => post({ type: "anam:speech-ended" }));
+      const spoken = /* @__PURE__ */ new Set();
+      listen(ev.MESSAGE_STREAM_EVENT_RECEIVED, ({ id, role }) => {
+        if (role !== "persona" || spoken.has(id)) return;
+        spoken.add(id);
+        post({ type: "anam:persona-speaks" });
+      });
       listen(ev.TALK_STREAM_INTERRUPTED, () => {
         interruptedAnswer = answer;
       });
@@ -6469,7 +6478,7 @@
         if (mine !== startCount) await next.stopStreaming().catch(() => {
         });
       } catch (error) {
-        if (mine === startCount) post({ type: "anam:error", message: errorText(error) });
+        if (mine === startCount) post({ type: "anam:error", message: errorText(error), code: error.code });
       }
     }
     async function talk(command) {
@@ -6508,7 +6517,7 @@
   }
 
   // src/version.ts
-  var VERSION = "0.5.3-603993f";
+  var VERSION = "0.5.4-992ba9b";
 
   // src/call-frame.ts
   var COVER = "position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .2s;pointer-events:none";
@@ -6561,8 +6570,25 @@
     sessionOnScreen = false;
     playLoop();
   }
+  var gap = { from: 0, loopAt: 0, loopReady: 0, loopMovingMs: void 0 };
+  var startGap = () => {
+    gap = { from: Date.now(), loopAt: idleLoop.currentTime, loopReady: idleLoop.readyState, loopMovingMs: void 0 };
+  };
+  idleLoop.addEventListener("emptied", () => {
+    gap.loopAt = 0;
+  });
+  idleLoop.addEventListener("timeupdate", () => {
+    if (!sessionOnScreen && idleLoop.currentTime !== gap.loopAt) gap.loopMovingMs ??= Date.now() - gap.from;
+  });
+  function reportPicture() {
+    const { loopMovingMs, loopReady } = gap;
+    const frozen = lastPicture.style.opacity === "1" ? "frozen frame" : "none";
+    const cover = idleLoop.currentTime === gap.loopAt ? frozen : "moving loop";
+    window.parent.postMessage({ type: "anam:picture", cover, loopMovingMs, loopReady }, parentOrigin);
+  }
   idleLoop.addEventListener("loadeddata", playLoop);
   video.addEventListener("playing", () => {
+    if (!sessionOnScreen && parentOrigin) reportPicture();
     sessionOnScreen = true;
     lastPicture.style.opacity = "0";
     idleLoop.style.opacity = "0";
@@ -6589,6 +6615,7 @@
       parentOrigin = event.origin;
       errorNote.textContent = "";
     }
+    if (command.type === "anam:stop") startGap();
     if (command.type === "anam:start" || command.type === "anam:stop") coverSession();
     frame.handle(command).catch((error) => log(`${command.type} failed: ${String(error)}`));
   });

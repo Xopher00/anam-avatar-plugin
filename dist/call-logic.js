@@ -37,7 +37,11 @@ export function createFrameController(deps) {
         client = null;
         listeners = [];
         stream = undefined;
-        await old?.stopStreaming().catch(() => { });
+        if (!old)
+            return;
+        await old.stopStreaming().catch(() => { });
+        // Not the SDK's CONNECTION_CLOSED: on a stop it sends that before it closes anything.
+        deps.post({ type: "anam:old-closed" });
     }
     function subscribe(target, post) {
         const listen = (event, cb) => {
@@ -64,6 +68,14 @@ export function createFrameController(deps) {
         listen(ev.SESSION_READY, (sessionId) => post({ type: "anam:connected", sessionId }));
         listen(ev.CONNECTION_CLOSED, (reason, details) => post({ type: "anam:closed", reason: details ? `${reason}: ${details}` : reason }));
         listen(ev.USER_SPEECH_STARTED, () => post({ type: "anam:speech-started" }));
+        listen(ev.USER_SPEECH_ENDED, () => post({ type: "anam:speech-ended" }));
+        const spoken = new Set();
+        listen(ev.MESSAGE_STREAM_EVENT_RECEIVED, ({ id, role }) => {
+            if (role !== "persona" || spoken.has(id))
+                return;
+            spoken.add(id);
+            post({ type: "anam:persona-speaks" });
+        });
         listen(ev.TALK_STREAM_INTERRUPTED, () => { interruptedAnswer = answer; });
         listen(ev.MESSAGE_DELIVERY_FAILED, () => post({ type: "anam:not-delivered" }));
     }
@@ -89,7 +101,7 @@ export function createFrameController(deps) {
         }
         catch (error) {
             if (mine === startCount)
-                post({ type: "anam:error", message: errorText(error) });
+                post({ type: "anam:error", message: errorText(error), code: error.code });
         }
     }
     async function talk(command) {
