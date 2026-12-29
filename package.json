@@ -1,6 +1,6 @@
 {
   "name": "openclaw-plugin-anam-avatar",
-  "version": "0.8.1-e640ccb",
+  "version": "0.8.1-df55b95",
   "type": "module",
   "license": "MIT",
   "private": true,
@@ -16,7 +16,8 @@
   "files": [
     "dist",
     "openclaw.plugin.json",
-    "README.md"
+    "README.md",
+    "THIRD-PARTY-NOTICES.md"
   ],
   "dependencies": {
     "typebox": "1.4.12"
