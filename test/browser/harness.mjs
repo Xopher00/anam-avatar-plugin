@@ -36,15 +36,15 @@ async function bundle(entry, options, short) {
 const PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><body style="margin:0"><script type="module">
 import plugin from "/panel.js";
 const view = location.hash.slice(1);
-window.lines = []; window.records = []; window.agentListeners = [];
+window.lines = []; window.records = []; window.agentListeners = []; window.tokens = 0;
 const personas = [
   { id: "main", label: "Main", agentId: "main", enabled: true, locked: false },
   { id: "second", label: "Second", agentId: "main", enabled: true, locked: false },
   { id: "off", label: "Switched off", agentId: "main", enabled: false, locked: false },
 ];
 const answers = {
-  personas: () => ({ personas }),
-  start_session: () => ({ sessionToken: "${token}", idleVideoUrl: "/idle.webm" }),
+  personas: async () => { await new Promise((resolve) => setTimeout(resolve, Number(sessionStorage.personasTakeMs ?? 0))); return { personas }; },
+  start_session: () => { window.tokens++; return { sessionToken: "${token}", idleVideoUrl: "/idle.webm" }; },
   end_session: async ({ sessionId }) => { await fetch("/supply-ends?" + sessionId, { keepalive: true }); return { ended: true }; },
   handover: (record) => { window.records.push(record); return { recorded: true }; },
   log: ({ text }) => { window.lines.push(text); return { recorded: true }; },
@@ -94,6 +94,7 @@ const listen = (server) => new Promise((resolve) => {
 export class FakeAnam {
   sessions = 0;
   refusals = 0;
+  startTakesMs = 0;
   spoken = "";
   open = 0;
 
@@ -125,7 +126,9 @@ export class FakeAnam {
     await context.route((url) => url.hostname !== "127.0.0.1", async (route) => {
       const url = new URL(route.request().url());
       if (!url.hostname.endsWith(".anam.ai")) return route.abort();
-      const { status, body } = url.pathname.endsWith("/engine/session") ? this.startSession() : { status: 200, body: {} };
+      const starts = url.pathname.endsWith("/engine/session");
+      const { status, body } = starts ? this.startSession() : { status: 200, body: {} };
+      if (starts) await pause(this.startTakesMs);
       return route.fulfill({ status, json: body, headers: { "Access-Control-Allow-Origin": "*" } });
     });
     await context.routeWebSocket(/^wss:\/\/connect\.anam\.ai\//, (socket) => this.serve(socket));
@@ -171,17 +174,21 @@ async function chatEndpoint(request, response, asked) {
   for await (const part of request) body += part;
   const { messages, model } = JSON.parse(body);
   const words = messages.at(-1).content;
-  const turn = { words, model, sessionKey: request.headers["x-openclaw-session-key"], cancelled: false };
+  const turn = { words, model, sessionKey: request.headers["x-openclaw-session-key"], cancelled: false, finished: false };
   asked.push(turn);
   response.writeHead(200, { "Content-Type": "text/event-stream" });
   response.on("close", () => { if (!response.writableEnded) turn.cancelled = true; });
   const send = (content) => response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content } }] })}\n\n`);
-  if (/slow tool/.test(words)) await pause(2_500);
+  if (/slow tool/.test(words)) {
+    for (let i = 0; i < 8; i++) send(`look${i} `);
+    await pause(2_500);
+  }
   for (let i = 0; i < (/long/.test(words) ? 110 : 8); i++) {
     if (turn.cancelled) return;
     send(`${/long/.test(words) ? "long" : "short"}${i} `);
     await pause(20);
   }
+  turn.finished = true;
   response.end("data: [DONE]\n\n");
 }
 
@@ -246,6 +253,7 @@ export const test = base.extend({
         return !after.paused && !after.muted && after.width > 0 && after.time > before.time;
       },
       agentEvent: (stream, data) => page.evaluate(([stream, data]) => { for (const l of window.agentListeners) l({ sessionKey: "agent:main:chat", stream, data }); }, [stream, data]),
+      tokens: () => page.evaluate(() => window.tokens),
       lines: () => page.evaluate(() => window.lines),
       records: () => page.evaluate(() => window.records),
     });

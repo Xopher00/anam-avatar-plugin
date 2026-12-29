@@ -7,5 +7,11 @@ import { App } from "./app.js";
 addEventListener("message", function connect({ source, origin, ports: [port] }) {
   if (source !== window.parent || origin !== location.origin || !port) return;
   removeEventListener("message", connect);
-  createRoot(document.getElementById("root")!).render(<App host={wrap<Host>(port)} />);
+  const host = wrap<Host>(port);
+  // React takes the whole page away after an error, and on a phone there is no console to read.
+  const onUncaughtError = (error: unknown) => {
+    document.body.textContent = `The call screen could not start: ${String(error)}`;
+    void host.log(`the call screen broke: ${String(error)}`);
+  };
+  createRoot(document.getElementById("root")!, { onUncaughtError }).render(<App host={host} />);
 });

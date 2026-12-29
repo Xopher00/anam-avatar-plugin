@@ -2,6 +2,7 @@ import { expect, test } from "./harness.mjs";
 
 const LONG = Array.from({ length: 110 }, (_, i) => `long${i}`);
 const SHORT = Array.from({ length: 8 }, (_, i) => `short${i} `).join("");
+const LOOK = Array.from({ length: 8 }, (_, i) => `look${i} `).join("");
 
 test("a persona moves before the call, and one tap on Connect shows the moving, speaking avatar", async ({ call }) => {
   await call.open();
@@ -46,11 +47,13 @@ test("a turn is asked in the chat, spoken and written; a tool shows; new words c
   expect(call.asked[0]).toMatchObject({ words: "short one", model: "openclaw/main", sessionKey: "agent:main:chat" });
 
   await call.anam.hears("use the slow tool");
-  await expect(call.status).toHaveText("Thinking…");
+  await expect.poll(() => call.anam.spoken).toContain("look1");
   await call.agentEvent("item", { phase: "start", name: "exec" });
-  await expect(call.status).toHaveText("Working: exec");
+  await expect.poll(() => call.anam.spoken).toBe(SHORT + LOOK);
+  await call.page.waitForTimeout(400);
+  await expect(call.status).toHaveText("Working: exec", { timeout: 500 });
   await call.agentEvent("item", { phase: "end", name: "exec" });
-  await expect.poll(() => call.anam.spoken).toBe(SHORT + SHORT);
+  await expect.poll(() => call.anam.spoken).toBe(SHORT + LOOK + SHORT);
   await expect(call.status).toHaveText("Listening");
 
   await call.anam.hears("a long answer");
@@ -85,6 +88,71 @@ test("words typed over a speaking avatar are answered aloud, and speaking works 
   expect(call.asked.map(({ words }) => words)).toEqual(["a long answer", "a short one", "another short one"]);
 });
 
+test("the stop button ends the answer", async ({ call }) => {
+  await call.open();
+  await call.press("Connect");
+  await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
+  await call.anam.hears("a long answer");
+  await expect.poll(() => call.anam.spoken).toContain("long3");
+  await call.press("Stop the answer");
+  await expect(call.status).toHaveText("Listening");
+  await expect.poll(() => call.asked[0].cancelled).toBe(true);
+  expect(call.anam.spoken).not.toContain("long60");
+});
+
+test("speaking over the avatar silences that message, and the agent goes on", async ({ call }) => {
+  await call.open();
+  await call.press("Connect");
+  await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
+  await call.anam.hears("a long answer");
+  await expect.poll(() => call.anam.spoken).toContain("long3");
+  await call.anam.interrupt();
+  await expect(call.status).toHaveText("Listening");
+  await expect.poll(() => call.asked[0].finished).toBe(true);
+  expect(call.anam.spoken).not.toContain("long109");
+  await call.anam.hears("a short one");
+  await expect.poll(() => call.anam.spoken.endsWith(SHORT)).toBe(true);
+});
+
+test("hanging up while it connects leaves no session open", async ({ call }) => {
+  call.anam.startTakesMs = 1_500;
+  await call.open();
+  await call.press("Connect");
+  await expect(call.status).toHaveText("Connecting…");
+  await call.page.waitForTimeout(500);
+  await call.press("Disconnect");
+  await expect.poll(() => call.anam.sessions).toBe(1);
+  await expect.poll(() => [call.anam.counted, call.anam.open]).toEqual(["", 0]);
+  call.anam.startTakesMs = 0;
+  await call.press("Connect");
+  await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
+  expect((await call.lines()).filter((line) => line.startsWith("start refused"))).toEqual([]);
+});
+
+// The supply takes 2 to 4 seconds for its list.
+test("the last persona is ready before the supply's list", async ({ call }) => {
+  await call.open();
+  await call.frame.getByRole("radio", { name: "Second" }).click();
+  await call.page.evaluate(() => { sessionStorage.personasTakeMs = "15000"; });
+  await call.page.reload();
+  await expect(call.frame.getByRole("heading", { name: "Second" })).toBeVisible();
+  await expect(call.frame.getByTestId("idle")).toBeVisible({ timeout: 5_000 });
+  await call.press("Connect");
+  await expect(call.status).toHaveText("Listening", { timeout: 9_000 });
+});
+
+for (const [when, break_, says] of [
+  ["before it starts", () => { if (window !== top) window.matchMedia = undefined; }, "The call screen is loading"],
+  ["while it draws", () => { if (window !== top) Object.defineProperty(screen, "orientation", { value: undefined }); }, "The call screen could not start"],
+]) {
+  test(`a call screen that breaks ${when} is not blank`, async ({ call, isMobile }) => {
+    test.skip(!isMobile, "the laptop does not ask the screen for its orientation");
+    await call.page.addInitScript(break_);
+    await call.open();
+    await expect(call.frame.getByText(says)).toBeVisible();
+  });
+}
+
 // The owner spoke to a call that had no microphone, and nothing said so.
 test("a refused microphone is named on the screen, and typing still works", async ({ call }) => {
   await call.page.addInitScript(() => {
@@ -108,7 +176,10 @@ test("both pictures fill one box of the screen's shape, and the keyboard leaves 
   expect(await sizeOf(call.frame.getByTestId("idle"))).toEqual(before);
   await call.press("Connect");
   await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
-  expect(await sizeOf(call.frame.locator("#anam-live"))).toEqual(await sizeOf(box));
+  const during = await sizeOf(box);
+  expect(await sizeOf(call.frame.locator("#anam-live"))).toEqual(during);
+  // A supply that falls back sends another shape than the laptop asked for. The fake one always does.
+  if (!isMobile) expect(during.width / during.height).toBeCloseTo(2 / 3, 1);
   await call.press("Chat");
   if (!isMobile) return;
   // OpenClaw's page shrinks when the keyboard opens, and the frame with it.
@@ -127,6 +198,7 @@ test.describe("a change of session", () => {
     await call.press("Connect");
     await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
     await call.page.waitForTimeout(1_500);
+    expect(await call.tokens(), "the next token is fetched before the change").toBe(2);
     call.anam.refusals = 1;
     await call.anam.hears("a long answer");
     await expect(call.status).toHaveText("One moment…", { timeout: 10_000 });

@@ -1,5 +1,5 @@
 import { createVoiceSession, type RealtimeVoiceAdapter, type VoiceSessionHelpers } from "@assistant-ui/react";
-import type { CallEvent } from "./machine.js";
+import type { CallEvent, Transcript } from "./machine.js";
 
 /** Lets assistant-ui's voice controls and chat drive the call. One of its sessions is a whole call. */
 export class CallVoice implements RealtimeVoiceAdapter {
@@ -16,10 +16,14 @@ export class CallVoice implements RealtimeVoiceAdapter {
         disconnect: () => this.send({ type: "end", reason: "ended by the caller" }),
         mute: () => this.send({ type: "mute", muted: true }),
         unmute: () => this.send({ type: "mute", muted: false }),
-        // Without it the chat refuses typed words. They reach the call as the chat's `onVoiceTranscript`.
-        sendText: () => {},
+        sendText: (text) => this.send({ type: "type", text }),
       };
     });
+  }
+
+  write({ role, text, isFinal }: Transcript) {
+    // An answer can fail or be stopped before its first word.
+    if (text) this.session?.emitTranscript({ role, text, isFinal });
   }
 
   show({ inCall, live, speaking }: { inCall: boolean; live: boolean; speaking: boolean }) {
