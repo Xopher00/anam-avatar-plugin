@@ -1,5 +1,5 @@
 import {
-  AnamEvent, ClientError, ErrorCode, MessageRole, TalkMessageStreamState, createClient, type AnamClient, type MessageStreamEvent,
+  AnamEvent, ClientError, ErrorCode, MessageRole, TalkMessageStreamState, createClient, type AnamClient, type Message, type MessageStreamEvent,
 } from "@anam-ai/js-sdk";
 
 export type AnamReport =
@@ -49,6 +49,8 @@ export class Anam {
   private client: AnamClient | undefined;
   private ready = false;
   private answer = { ...NOTHING_SAID };
+  /** User messages already reported. On the instance, not the client, so a session changeover cannot report them again. */
+  private reported = new Set<string>();
   private video!: HTMLVideoElement;
 
   constructor(private report: (event: AnamReport) => void) {}
@@ -161,7 +163,6 @@ export class Anam {
     const mine = <A extends unknown[]>(handle: (...args: A) => void) => (...args: A) => {
       if (this.client === client) handle(...args);
     };
-    let words = "";
     client.addListener(AnamEvent.SESSION_READY, mine((id: string) => this.onReady(id)));
     client.addListener(AnamEvent.CONNECTION_CLOSED, mine((reason: string, details?: string) =>
       this.report({ type: "anam.closed", reason: details ? `${reason}: ${details}` : reason })));
@@ -175,15 +176,21 @@ export class Anam {
     // Both come late, when typed words may already have begun a new answer: its streams are not silenced.
     client.addListener(AnamEvent.TALK_STREAM_INTERRUPTED, mine(() => { if (this.silenced) this.report({ type: "anam.interrupted" }); }));
     client.addListener(AnamEvent.MESSAGE_DELIVERY_FAILED, mine(() => { if (this.silenced) this.report({ type: "anam.undelivered" }); }));
-    client.addListener(AnamEvent.MESSAGE_STREAM_EVENT_RECEIVED, mine(({ role, content, endOfSpeech }: MessageStreamEvent) => {
-      if (role === MessageRole.USER) {
-        words += content;
-        if (!endOfSpeech) return;
-        const text = words.trim();
-        words = "";
-        if (text) this.report({ type: "anam.heard", text });
-        return;
+    // Anam's cookbook shape: the history event fires when a message is completed,
+    // for the persona too, so only the newest unreported user message is a turn.
+    // The SDK lists each piece of what a person said under the same id.
+    client.addListener(AnamEvent.MESSAGE_HISTORY_UPDATED, mine((messages: Message[]) => {
+      const pieces = new Map<string, string>();
+      for (const { id, role, content } of messages) {
+        if (role === MessageRole.USER && !this.reported.has(id)) pieces.set(id, (pieces.get(id) ?? "") + content);
       }
+      const newest = [...pieces].at(-1);
+      for (const id of pieces.keys()) this.reported.add(id);
+      const text = newest?.[1].trim();
+      if (text) this.report({ type: "anam.heard", text });
+    }));
+    client.addListener(AnamEvent.MESSAGE_STREAM_EVENT_RECEIVED, mine(({ role, content, endOfSpeech }: MessageStreamEvent) => {
+      if (role !== MessageRole.PERSONA) return;
       this.answer.spoken += visible(content);
       // A stopped answer has no streams, and its last words can still arrive.
       if (content && this.answer.streams.length > 0 && !this.silenced) this.report({ type: "anam.speaks" });

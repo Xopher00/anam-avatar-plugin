@@ -71,6 +71,22 @@ test("a turn is asked in the chat, spoken and written; a tool shows; new words c
   expect((await call.lines()).join("\n")).not.toMatch(/short|long/);
 });
 
+test("words heard in pieces are asked once, whole, and the next words are not joined to them", async ({ call }) => {
+  await call.open();
+  await call.press("Connect");
+  await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
+
+  await call.anam.hearsPieces(["a short ", "one"]);
+  await expect.poll(() => call.anam.spoken).toBe(SHORT);
+  await expect(call.status).toHaveText("Listening");
+  // The persona finishing fires the history event again with the same user message in it.
+  expect(call.asked.map(({ words }) => words)).toEqual(["a short one"]);
+
+  await call.anam.hears("another short one");
+  await expect.poll(() => call.anam.spoken).toBe(SHORT + SHORT);
+  expect(call.asked.map(({ words }) => words)).toEqual(["a short one", "another short one"]);
+});
+
 // Anam reports a moment late that it stopped the old answer, and that threw the new one away.
 test("words typed over a speaking avatar are answered aloud, and speaking works after typing", async ({ call }) => {
   await call.open();
