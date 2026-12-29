@@ -76,6 +76,9 @@ function Call({ host, opening, video }: { host: Remote<Host>; opening: Opening; 
 
   useEffect(() => { void host.onAgentEvent(proxy((event) => send.current({ type: "agent", event }))); }, [host]);
 
+  // Also after an edit, which gives a new record: the token held has the old face and voice.
+  useEffect(() => { if (chosen?.enabled) dispatch({ type: "choose", persona: chosen }); }, [chosen]);
+
   const inCall = state.matches("call");
   const live = state.matches({ call: { session: "live" } });
   const start = () => {
@@ -102,7 +105,7 @@ function Call({ host, opening, video }: { host: Remote<Host>; opening: Opening; 
 
   return (
     <>
-      <IdleLoop url={context.idleVideoUrl} shown={inCall && !live} />
+      <IdleLoop url={context.idleVideoUrl} shown={!live} />
       <header className="absolute inset-x-0 top-0 flex items-center gap-3 p-4">
         <h1 className="text-lg font-semibold">{chosen?.label ?? "Video call"}</h1>
         <Badge variant={live ? "default" : "secondary"} role="status" data-testid="status">{status}</Badge>

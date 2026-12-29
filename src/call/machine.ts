@@ -2,7 +2,7 @@ import pRetry from "p-retry";
 import { assign, fromPromise, setup, stateIn } from "xstate";
 import type { Remote } from "comlink";
 import { CallTiming } from "../call-timing.js";
-import type { AgentEvent, Host, Orientation } from "../host.js";
+import type { AgentEvent, Host, Orientation, SessionToken } from "../host.js";
 import type { PersonaRecord } from "../personas.js";
 import { Agent } from "./agent.js";
 import { Anam, isConcurrencyRefusal, type AnamReport } from "./anam.js";
@@ -13,6 +13,8 @@ const CHANGE_LATEST_MS = 170_000;
 const IDLE_MS = 300_000;
 const NO_PICTURE_MS = 45_000;
 const END_AT_SUPPLY_MS = 5_000;
+// Anam session tokens and idle video links last an hour.
+const TOKEN_MAX_AGE_MS = 50 * 60_000;
 // A session that closes sooner is not replaced, so a broken service cannot use up tokens.
 const HEALTHY_SESSION_MS = 60_000;
 
@@ -26,6 +28,8 @@ type AnswerEvent =
 export type CallEvent =
   | AnamReport
   | AnswerEvent
+  | { type: "choose"; persona: PersonaRecord }
+  | { type: "token"; held: Held; token?: SessionToken }
   | { type: "start"; persona: PersonaRecord; sessionKey: string }
   | { type: "tap" }
   | { type: "type"; text: string }
@@ -34,7 +38,11 @@ export type CallEvent =
   | { type: "end"; reason: string }
   | { type: "agent"; event: AgentEvent };
 
+/** A token fetched when a persona is chosen, because its moving picture comes with it. */
+interface Held { personaId: string; orientation: Orientation; at: number; token: Promise<SessionToken> }
+
 interface Context {
+  held?: Held;
   host: Remote<Host>;
   anam: Anam;
   agent: Agent;
@@ -60,20 +68,23 @@ type Input = Pick<Context, "host" | "orientation"> & { video: HTMLVideoElement }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+// A token fixes the picture's shape, so one for another shape is of no use.
+const usable = (held: Held | undefined, personaId: string, orientation: Orientation) =>
+  held?.personaId === personaId && held.orientation === orientation && Date.now() - held.at < TOKEN_MAX_AGE_MS;
+
 const machine = setup({
   types: { context: {} as Context, events: {} as CallEvent, input: {} as Input & { report: (event: CallEvent) => void } },
   actors: {
     open: fromPromise(async ({ input, signal }: { input: Context; signal: AbortSignal }) => {
-      const { host, anam, timing, persona, muted } = input;
-      const token = await host.startSession({ persona: persona!.id, orientation: input.orientation() });
+      const { host, anam, timing, muted } = input;
+      const { sessionToken } = await input.held!.token;
       timing.changeStep("tokenMs");
       // Supply makes every token good for three starts.
-      await pRetry(() => anam.start(token.sessionToken, muted), {
+      await pRetry(() => anam.start(sessionToken, muted), {
         retries: 2, minTimeout: 3_000, factor: 2, signal,
         shouldRetry: ({ error }) => isConcurrencyRefusal(error),
         onFailedAttempt: ({ error }) => void host.log(`start refused: ${messageOf(error)}`),
       });
-      return token;
     }),
     close: fromPromise(async ({ input: { host, anam, timing, sessionId } }: { input: Context }) => {
       const stopped = anam.stop().catch(() => {}).then(() => timing.changeStep("oldClosedMs"));
@@ -87,6 +98,22 @@ const machine = setup({
     }),
   },
   actions: {
+    /** The one place that asks supply: for the persona just chosen, or for a start without a usable token. */
+    hold: assign(({ context, event, self }) => {
+      const { host } = context, orientation = context.orientation();
+      const chosen = event.type === "choose" ? event.persona : undefined;
+      const personaId = (chosen ?? context.persona!).id;
+      if (!chosen && usable(context.held, personaId, orientation)) return {};
+      const held: Held = { personaId, orientation, at: Date.now(), token: host.startSession({ persona: personaId, orientation }) };
+      held.token.then(
+        (token) => self.send({ type: "token", held, token }),
+        (error) => {
+          void host.log(`no session token: ${messageOf(error)}`);
+          self.send({ type: "token", held });
+        },
+      );
+      return { held, ...(chosen ? { idleVideoUrl: undefined, faceState: undefined } : {}) };
+    }),
     ask: ({ context, self, event }) => {
       const words = event.type === "anam.heard" || event.type === "type" ? event.text : "";
       const turn = context.timing.startTurn(event.type === "type" ? "typed" : "spoken");
@@ -166,6 +193,12 @@ export const callMachine = machine.createMachine({
   }),
   initial: "idle",
   on: {
+    token: {
+      guard: ({ context, event }) => context.held === event.held,
+      actions: assign(({ event: { token } }) => (token
+        ? { idleVideoUrl: token.idleVideoUrl, faceState: token.faceState }
+        : { held: undefined })),
+    },
     mute: {
       actions: [
         assign({ muted: ({ context }) => !context.muted }),
@@ -176,6 +209,7 @@ export const callMachine = machine.createMachine({
   states: {
     idle: {
       on: {
+        choose: { actions: "hold" },
         start: {
           target: "call",
           actions: assign(({ event }) => ({
@@ -193,14 +227,14 @@ export const callMachine = machine.createMachine({
           initial: "opening",
           states: {
             opening: {
-              entry: ({ context }) => context.timing.startChange(context.changeReason),
+              entry: [({ context }) => context.timing.startChange(context.changeReason), "hold"],
               invoke: {
                 src: "open",
                 input: ({ context }) => context,
-                onDone: { actions: assign({ idleVideoUrl: ({ event }) => event.output.idleVideoUrl, faceState: ({ event }) => event.output.faceState }) },
+                onDone: { actions: assign({ held: undefined }) },
                 onError: {
                   target: "#hung-up",
-                  actions: assign({ notice: ({ event }) => `The call could not start: ${messageOf(event.error)}` }),
+                  actions: assign({ held: undefined, notice: ({ event }) => `The call could not start: ${messageOf(event.error)}` }),
                 },
               },
               after: { noPicture: { target: "#hung-up", actions: assign({ notice: "Anam's picture did not arrive in 45 seconds." }) } },
