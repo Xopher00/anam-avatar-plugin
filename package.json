@@ -10,7 +10,7 @@
     "test": "npm run check && npm run test:unit && playwright test",
     "build:call": "esbuild src/call/main.tsx --bundle --minify --format=iife --tsconfig=src/call/tsconfig.json --loader:.css=empty --define:process.env.NODE_ENV='\"production\"' --outfile=dist/call/main.js && tailwindcss -i src/call/styles.css -o dist/call/main.css --minify",
     "check": "tsc -p tsconfig.json && tsc -p src/call/tsconfig.json",
-    "test:unit": "node --test test/delivery-record.test.mjs"
+    "test:unit": "node --test test/*.test.mjs"
   },
   "files": [
     "dist",

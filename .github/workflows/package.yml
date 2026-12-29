@@ -43,11 +43,17 @@ jobs:
         with:
           node-version: 24.24.0
           cache: npm
-      - name: Make calls in Chromium and Firefox
+      # Chromium on pull requests; Firefox joins on main, before publish.
+      - name: Make calls in Chromium, and Firefox on main
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
-          npx playwright install --with-deps chromium firefox
-          npm test
+          if [ "${{ github.event_name }}" = "push" ]; then
+            npx playwright install --with-deps chromium firefox
+            npm test
+          else
+            npx playwright install --with-deps chromium
+            npm test -- --project=phone
+          fi
 
   publish:
     if: github.event_name == 'push'
