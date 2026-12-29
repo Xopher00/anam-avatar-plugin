@@ -14,6 +14,7 @@ const peers = new Map();
 window.answer = async (sessionId, offer) => {
   const peer = new RTCPeerConnection();
   const channel = peer.createDataChannel("session", { ordered: true, negotiated: true, id: 0 });
+  channel.onmessage = ({ data }) => window.fromCall(sessionId, JSON.parse(data).message_type);
   peers.set(sessionId, { peer, channel });
   await peer.setRemoteDescription(offer);
   const tone = new AudioContext(), out = tone.createMediaStreamDestination(), source = tone.createOscillator();
