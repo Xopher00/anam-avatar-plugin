@@ -10,7 +10,11 @@ export type AnamReport =
   | { type: "anam.heard"; id: string; text: string }
   | { type: "anam.speaks" }
   | { type: "anam.interrupted" }
-  | { type: "anam.spoken" };
+  | { type: "anam.spoken" }
+  | { type: "anam.microphone"; microphone: Microphone };
+
+/** Neither one is set while the browser still asks the person. */
+export interface Microphone { stream?: MediaStream; refused?: string }
 
 // Anam closes a talk stream after 15 s without text, for example during a slow tool.
 const STREAM_GAP_MS = 12_000;
@@ -36,11 +40,16 @@ export class Anam {
   private ready = false;
   private stream: ReturnType<AnamClient["createTalkMessageStream"]> | undefined;
   private lastTextAt = 0;
-  private answer = { text: "", spoken: 0, complete: false, dropped: true };
+  private answer = { text: "", spoken: 0, complete: false, dropped: true, streams: new Set<string>() };
 
-  constructor(private video: HTMLVideoElement, private report: (event: AnamReport) => void) {
+  private video!: HTMLVideoElement;
+
+  constructor(private report: (event: AnamReport) => void) {}
+
+  showIn(video: HTMLVideoElement) {
+    this.video = video;
     video.addEventListener("loadedmetadata", () => void this.play());
-    video.addEventListener("playing", () => { if (this.client) report({ type: "anam.playing" }); });
+    video.addEventListener("playing", () => { if (this.client) this.report({ type: "anam.playing" }); });
   }
 
   /** A browser may refuse a video with sound until the person taps this page. */
@@ -81,7 +90,7 @@ export class Anam {
 
   startAnswer() {
     this.stream = undefined;
-    this.answer = { text: "", spoken: 0, complete: false, dropped: false };
+    this.answer = { text: "", spoken: 0, complete: false, dropped: false, streams: new Set() };
   }
 
   say(piece: string) {
@@ -98,7 +107,7 @@ export class Anam {
 
   dropAnswer() {
     this.answer.dropped = true;
-    this.client?.interruptPersona();
+    if (this.ready) this.client?.interruptPersona();
   }
 
   private async speak(piece: string) {
@@ -107,6 +116,7 @@ export class Anam {
     this.lastTextAt = Date.now();
     if (!usable) {
       this.stream = this.client?.createTalkMessageStream();
+      if (this.stream) this.answer.streams.add(this.stream.getCorrelationId());
       if (old?.isActive()) await old.endMessage();
     }
     await this.stream?.streamMessageChunk(piece, false);
@@ -135,7 +145,13 @@ export class Anam {
       this.report({ type: "anam.closed", reason: details ? `${reason}: ${details}` : reason })));
     client.addListener(AnamEvent.USER_SPEECH_STARTED, mine(() => this.report({ type: "anam.speechStarted" })));
     client.addListener(AnamEvent.USER_SPEECH_ENDED, mine(() => this.report({ type: "anam.speechEnded" })));
-    client.addListener(AnamEvent.TALK_STREAM_INTERRUPTED, mine(() => {
+    client.addListener(AnamEvent.MIC_PERMISSION_DENIED, mine((refused: string) =>
+      this.report({ type: "anam.microphone", microphone: { refused } })));
+    client.addListener(AnamEvent.INPUT_AUDIO_STREAM_STARTED, mine((stream: MediaStream) =>
+      this.report({ type: "anam.microphone", microphone: { stream } })));
+    client.addListener(AnamEvent.TALK_STREAM_INTERRUPTED, mine((stream: string) => {
+      // The report on an answer that typed words replaced comes after the new one has begun.
+      if (!this.answer.streams.has(stream)) return;
       this.answer.dropped = true;
       this.report({ type: "anam.interrupted" });
     }));

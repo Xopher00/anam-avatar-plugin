@@ -3,12 +3,12 @@ import { expect, test } from "./harness.mjs";
 const LONG = Array.from({ length: 110 }, (_, i) => `long${i}`);
 const SHORT = Array.from({ length: 8 }, (_, i) => `short${i} `).join("");
 
-test("a persona moves before the call, and one tap on Start call shows the moving, speaking avatar", async ({ call }) => {
+test("a persona moves before the call, and one tap on Connect shows the moving, speaking avatar", async ({ call }) => {
   await call.open();
   const preview = call.frame.getByTestId("idle");
   await expect(preview).toBeVisible();
   await expect.poll(() => preview.evaluate((v) => v.currentTime)).toBeGreaterThan(0);
-  await call.press("Start call");
+  await call.press("Connect");
   await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
   expect(await call.plays()).toBe(true);
   await expect(preview).toBeHidden();
@@ -35,9 +35,10 @@ test("a refused video asks for a tap, and the tap starts it with sound", async (
 
 test("a turn is asked in the chat, spoken and written; a tool shows; new words cancel the answer", async ({ call }) => {
   await call.open();
-  await call.press("Start call");
+  await call.press("Connect");
   await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
 
+  await call.press("Chat");
   await call.anam.hears("short one");
   await expect(call.frame.getByText("short0 short1")).toBeVisible();
   await expect.poll(() => call.anam.spoken).toBe(SHORT);
@@ -60,10 +61,62 @@ test("a turn is asked in the chat, spoken and written; a tool shows; new words c
   await expect.poll(() => call.anam.spoken.endsWith(SHORT)).toBe(true);
   expect(call.anam.spoken).not.toContain("long109");
 
-  await call.press("End call");
+  await call.press("Close");
+  await call.press("Disconnect");
   await expect(call.status).toHaveText("Not in a call");
   expect((await call.records()).map(({ kind }) => kind)).toEqual(["start", "end"]);
   expect((await call.lines()).join("\n")).not.toMatch(/short|long/);
+});
+
+// Anam reports a moment late that it stopped the old answer, and that threw the new one away.
+test("words typed over a speaking avatar are answered aloud, and speaking works after typing", async ({ call }) => {
+  await call.open();
+  await call.press("Connect");
+  await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
+  await call.anam.hears("a long answer");
+  await expect.poll(() => call.anam.spoken).toContain("long3");
+  await call.press("Chat");
+  await call.type("a short one");
+  await expect(call.frame.getByText("a short one")).toHaveCount(1);
+  await expect.poll(() => call.anam.spoken.endsWith(SHORT)).toBe(true);
+  await expect(call.status).toHaveText("Listening");
+  await call.anam.hears("another short one");
+  await expect.poll(() => call.anam.spoken.endsWith(SHORT + SHORT)).toBe(true);
+  expect(call.asked.map(({ words }) => words)).toEqual(["a long answer", "a short one", "another short one"]);
+});
+
+// The owner spoke to a call that had no microphone, and nothing said so.
+test("a refused microphone is named on the screen, and typing still works", async ({ call }) => {
+  await call.page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException("Permission denied", "NotAllowedError"));
+  });
+  await call.open();
+  await call.press("Connect");
+  await expect(call.status).toHaveText("No microphone", { timeout: 20_000 });
+  await expect(call.frame.getByRole("alert").filter({ hasText: "Permission denied" })).toBeVisible();
+  await call.press("Chat");
+  await call.type("a short one");
+  await expect.poll(() => call.anam.spoken).toBe(SHORT);
+});
+
+test("both pictures fill one box of the screen's shape, and the keyboard leaves the typing box free", async ({ call, isMobile }) => {
+  await call.open();
+  const box = call.frame.getByTestId("picture"), sizeOf = async (what) => { const { x, y, width, height } = await what.boundingBox(); return { x, y, width, height }; };
+  await expect(call.frame.getByTestId("idle")).toBeVisible();
+  const before = await sizeOf(box);
+  expect(before.height > before.width).toBe(isMobile);
+  expect(await sizeOf(call.frame.getByTestId("idle"))).toEqual(before);
+  await call.press("Connect");
+  await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
+  expect(await sizeOf(call.frame.locator("#anam-live"))).toEqual(await sizeOf(box));
+  await call.press("Chat");
+  if (!isMobile) return;
+  // OpenClaw's page shrinks when the keyboard opens, and the frame with it.
+  await call.page.setViewportSize({ width: 412, height: 460 });
+  const input = call.frame.getByRole("textbox");
+  await input.click();
+  await expect(input).toBeInViewport({ ratio: 1 });
+  expect((await box.boundingBox()).height).toBeGreaterThan((await box.boundingBox()).width);
 });
 
 test.describe("a change of session", () => {
@@ -71,7 +124,7 @@ test.describe("a change of session", () => {
 
   test("in the middle of an answer loses no word, also when Anam refuses the first start", async ({ call }) => {
     await call.open();
-    await call.press("Start call");
+    await call.press("Connect");
     await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
     await call.page.waitForTimeout(1_500);
     call.anam.refusals = 1;
@@ -98,10 +151,11 @@ for (const [how, leave] of [
 ]) {
   test(`the next call starts after ${how}`, async ({ call }) => {
     await call.open();
-    await call.press("Start call");
+    await call.press("Connect");
     await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
+    await expect.poll(async () => (await call.records()).length).toBe(1);
     await leave(call.page);
-    await call.press("Start call");
+    await call.press("Connect");
     await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
     expect(call.anam.sessions).toBe(2);
     expect((await call.lines()).filter((line) => line.startsWith("start refused"))).toEqual([]);

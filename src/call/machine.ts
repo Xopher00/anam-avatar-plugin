@@ -1,11 +1,11 @@
 import pRetry from "p-retry";
-import { assign, fromPromise, setup, stateIn } from "xstate";
+import { and, assign, fromPromise, setup, stateIn } from "xstate";
 import type { Remote } from "comlink";
 import { CallTiming } from "../call-timing.js";
 import type { AgentEvent, Host, Orientation, SessionToken } from "../host.js";
 import type { PersonaRecord } from "../personas.js";
 import { Agent } from "./agent.js";
-import { Anam, isConcurrencyRefusal, type AnamReport } from "./anam.js";
+import { Anam, isConcurrencyRefusal, type AnamReport, type Microphone } from "./anam.js";
 
 // Anam's free plan ends a session at 180 s. From 135 s the change waits for a pause, until 170 s.
 const CHANGE_FROM_MS = 135_000;
@@ -18,7 +18,7 @@ const TOKEN_MAX_AGE_MS = 50 * 60_000;
 // A session that closes sooner is not replaced, so a broken service cannot use up tokens.
 const HEALTHY_SESSION_MS = 60_000;
 
-export interface Line { id: string; role: "user" | "assistant"; text: string }
+export interface Line { id: string; role: "user" | "assistant"; text: string; typed?: boolean }
 
 type AnswerEvent =
   | { type: "answer.text"; piece: string }
@@ -32,9 +32,9 @@ export type CallEvent =
   | { type: "token"; held: Held; token?: SessionToken }
   | { type: "start"; persona: PersonaRecord; sessionKey: string }
   | { type: "tap" }
-  | { type: "type"; text: string }
+  | { type: "type"; id: string; text: string }
   | { type: "cancel" }
-  | { type: "mute" }
+  | { type: "mute"; muted: boolean }
   | { type: "end"; reason: string }
   | { type: "agent"; event: AgentEvent };
 
@@ -48,10 +48,14 @@ interface Context {
   agent: Agent;
   timing: CallTiming;
   orientation: () => Orientation;
+  /** The shape of the pictures asked for last. */
+  shape: Orientation;
   persona?: PersonaRecord;
   sessionKey: string;
   lines: Line[];
   muted: boolean;
+  microphone: Microphone;
+  hearing: boolean;
   idleVideoUrl?: string;
   faceState?: string;
   tool?: string;
@@ -64,7 +68,7 @@ interface Context {
   changeReason: string;
   notice: string;
 }
-type Input = Pick<Context, "host" | "orientation"> & { video: HTMLVideoElement };
+type Input = Pick<Context, "host" | "orientation">;
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -112,7 +116,7 @@ const machine = setup({
           self.send({ type: "token", held });
         },
       );
-      return { held, ...(chosen ? { idleVideoUrl: undefined, faceState: undefined } : {}) };
+      return { held, shape: orientation, ...(chosen ? { idleVideoUrl: undefined, faceState: undefined } : {}) };
     }),
     ask: ({ context, self, event }) => {
       const words = event.type === "anam.heard" || event.type === "type" ? event.text : "";
@@ -128,7 +132,9 @@ const machine = setup({
     },
     addWords: assign(({ context, event }) => {
       if (event.type !== "anam.heard" && event.type !== "type") return {};
-      const line: Line = { id: crypto.randomUUID(), role: "user", text: event.text };
+      const line: Line = event.type === "type"
+        ? { id: event.id, role: "user", text: event.text, typed: true }
+        : { id: crypto.randomUUID(), role: "user", text: event.text };
       return { lines: [...context.lines, line], tool: undefined, approval: false, notice: "" };
     }),
     say: ({ context, event }) => {
@@ -171,7 +177,7 @@ const machine = setup({
   },
   guards: {
     healthy: ({ context }) => context.readyAt > 0 && Date.now() - context.readyAt >= HEALTHY_SESSION_MS,
-    nobodySpeaks: stateIn({ call: { turn: "listening" } }),
+    nobodySpeaks: and([stateIn({ call: { turn: "listening" } }), ({ context }) => !context.hearing]),
   },
   delays: {
     untilChange: ({ context }) => Math.max(0, context.readyAt + CHANGE_FROM_MS - Date.now()),
@@ -185,7 +191,9 @@ export const callMachine = machine.createMachine({
   context: ({ input }) => ({
     host: input.host,
     orientation: input.orientation,
-    anam: new Anam(input.video, input.report),
+    shape: input.orientation(),
+    microphone: {}, hearing: false,
+    anam: new Anam(input.report),
     agent: new Agent(),
     timing: new CallTiming(Date.now, (text) => void input.host.log(text)),
     sessionKey: "", lines: [], muted: false, approval: false,
@@ -201,8 +209,14 @@ export const callMachine = machine.createMachine({
     },
     mute: {
       actions: [
-        assign({ muted: ({ context }) => !context.muted }),
-        ({ context }) => context.anam.mute(context.muted),
+        assign({ muted: ({ event }) => event.muted }),
+        ({ event, context }) => context.anam.mute(event.muted),
+      ],
+    },
+    "anam.microphone": {
+      actions: [
+        assign({ microphone: ({ event }) => event.microphone }),
+        ({ event: { microphone }, context }) => void context.host.log(`microphone ${microphone.stream ? "given" : `refused: ${microphone.refused}`}`),
       ],
     },
   },
@@ -213,7 +227,7 @@ export const callMachine = machine.createMachine({
         start: {
           target: "call",
           actions: assign(({ event }) => ({
-            persona: event.persona, sessionKey: event.sessionKey, lines: [], notice: "", tool: undefined, approval: false,
+            persona: event.persona, sessionKey: event.sessionKey, lines: [], notice: "", muted: false, microphone: {}, tool: undefined, approval: false,
             startedAt: Date.now(), readyAt: 0, sessionId: "", sessionIds: [], changeReason: "call start",
           })),
         },
@@ -251,8 +265,11 @@ export const callMachine = machine.createMachine({
               initial: "steady",
               after: { untilLatest: { target: "closing", actions: assign({ changeReason: "no pause found" }) } },
               states: {
-                steady: { after: { untilChange: "due" } },
-                due: { always: { guard: "nobodySpeaks", target: "#closing", actions: assign({ changeReason: "in a pause" }) } },
+                steady: { after: { untilChange: [
+                  { guard: "nobodySpeaks", target: "#closing", actions: assign({ changeReason: "in a pause" }) },
+                  { target: "due" },
+                ] } },
+                due: { on: { "anam.spoken": { target: "#closing", actions: assign({ changeReason: "after an answer" }) } } },
               },
             },
             closing: {
@@ -268,7 +285,7 @@ export const callMachine = machine.createMachine({
                   void context.host.sessionOpened(event.sessionId);
                 },
                 assign(({ context, event }) => ({
-                  readyAt: Date.now(), sessionId: event.sessionId, sessionIds: [...context.sessionIds, event.sessionId],
+                  hearing: false, readyAt: Date.now(), sessionId: event.sessionId, sessionIds: [...context.sessionIds, event.sessionId],
                 })),
               ],
             },
@@ -284,15 +301,14 @@ export const callMachine = machine.createMachine({
             "anam.heard": { target: ".thinking", actions: ["addWords", "ask"] },
             type: { target: ".thinking", actions: ["addWords", "ask"] },
             cancel: { target: ".listening", actions: "cancelAnswer" },
-            "anam.speechStarted": { actions: ({ context }) => context.timing.speechStarted() },
-            "anam.speechEnded": { actions: ({ context }) => context.timing.speechEnded() },
+            "anam.speechStarted": { actions: [assign({ hearing: true }), ({ context }) => context.timing.speechStarted()] },
+            "anam.speechEnded": { actions: [assign({ hearing: false }), ({ context }) => context.timing.speechEnded()] },
             "answer.failed": { target: ".listening", actions: assign({ notice: ({ event }) => `No answer: ${event.message}` }) },
             "answer.text": { actions: ["say", "addAnswer"] },
             "answer.done": { actions: ({ context }) => context.anam.completeAnswer() },
           },
           states: {
-            listening: { on: { "anam.speechStarted": { target: "hearing", actions: ({ context }) => context.timing.speechStarted() } } },
-            hearing: { after: { 10_000: "listening" } },
+            listening: {},
             thinking: {
               on: {
                 "anam.speaks": { target: "speaking", actions: ({ context }) => context.timing.personaSpeaks() },
