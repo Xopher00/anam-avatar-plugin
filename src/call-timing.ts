@@ -11,7 +11,12 @@ export class CallTiming {
   private turns = 0;
   private speechEndedAt: number | undefined;
 
-  constructor(private now: () => number, private log: (text: string) => void) {}
+  private now: () => number;
+  private log: (text: string) => void;
+  constructor(now: () => number, log: (text: string) => void) {
+    this.now = now;
+    this.log = log;
+  }
 
   speechStarted() { this.speechEndedAt = undefined; }
   speechEnded() { this.speechEndedAt = this.now(); }

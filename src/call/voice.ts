@@ -6,7 +6,10 @@ export class CallVoice implements RealtimeVoiceAdapter {
   start = () => {};
   private session: VoiceSessionHelpers | undefined;
 
-  constructor(private send: (event: CallEvent) => void) {}
+  private send: (event: CallEvent) => void;
+  constructor(send: (event: CallEvent) => void) {
+    this.send = send;
+  }
 
   connect(options: { abortSignal?: AbortSignal }) {
     return createVoiceSession(options, async (session) => {
