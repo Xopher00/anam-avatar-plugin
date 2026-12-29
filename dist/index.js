@@ -15,7 +15,7 @@ const CALL_HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Video call</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="/plugins/anam-avatar/call/main.css?v=${VERSION}"></head>
-<body><div id="root"></div>
+<body><div id="root">The call screen is loading. If this stays, close OpenClaw and open it again.</div>
 <script src="/plugins/anam-avatar/call/main.js?v=${VERSION}"></script>
 </body></html>`;
 const CALL_CSP = [

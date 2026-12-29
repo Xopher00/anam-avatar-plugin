@@ -1,6 +1,6 @@
 import { Type } from "typebox";
 import { defineFeatureContract } from "openclaw/plugin-sdk/feature-contract";
-const PersonaRecord = Type.Object({
+export const PersonaRecord = Type.Object({
     id: Type.String(),
     label: Type.String(),
     agentId: Type.String(),
