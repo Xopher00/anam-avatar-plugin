@@ -24,6 +24,8 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm run build
+          # Listed, they cost the gateway a 393 MB download at each install, though npm leaves them out.
+          npm pkg delete devDependencies
           npm pack
           mv ./*.tgz package.tgz
           sha256sum package.tgz | cut -d' ' -f1 > package.tgz.sha256
