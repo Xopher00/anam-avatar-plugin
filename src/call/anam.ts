@@ -4,7 +4,7 @@ import {
 import {
   belongsTo, markStream, newDeliveryRecord, recordConfirmed, recordRemainder, recordSent, recordSpoken,
   recordStream, recordText, streamOf, unconfirmedTail, type DeliveryRecord,
-} from "./delivery-record.js";
+} from "./delivery-record.ts";
 
 export type AnamReport =
   | { type: "anam.ready"; sessionId: string }
