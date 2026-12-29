@@ -6,28 +6,35 @@ import { fileURLToPath } from "node:url";
 import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
 import { getToolPluginMetadata } from "openclaw/plugin-sdk/tool-plugin";
 import { Type } from "typebox";
-import { formatDuration } from "./call-logic.js";
 import { contract } from "./contract.js";
 import { SAVE_PERSONA, fromSupply, toSupply } from "./personas.js";
 import { VERSION } from "./version.js";
 // Not closed: the gateway refuses to load a plugin when its settings hold an unknown name.
 const PluginConfig = Type.Object({ supplyUrl: Type.Optional(Type.String({ format: "uri" })) });
 const CALL_HTML = `<!doctype html>
-<html><head><meta charset="utf-8"><title>Anam call</title></head>
-<body style="margin:0;font-family:system-ui">
-<script src="/plugins/anam-avatar/call/bundle.js?v=${VERSION}"></script>
+<html lang="en"><head><meta charset="utf-8"><title>Video call</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/plugins/anam-avatar/call/main.css?v=${VERSION}"></head>
+<body><div id="root"></div>
+<script src="/plugins/anam-avatar/call/main.js?v=${VERSION}"></script>
 </body></html>`;
 const CALL_CSP = [
     "default-src 'none'",
     "script-src 'self'",
-    "connect-src https://api.anam.ai https://connect.anam.ai wss://connect.anam.ai",
-    // Anam's storage for idle videos, as returned by its avatar API.
-    "media-src 'self' blob: https://anam-prod.3b4e2c62766b488dfadbba0f05120797.r2.cloudflarestorage.com",
+    // 'self' is OpenClaw's chat endpoint, which runs the agent.
+    "connect-src 'self' https://api.anam.ai https://connect.anam.ai wss://connect.anam.ai",
+    // Anam's avatar API gives a signed link to the idle video; its host is Anam's to change.
+    "media-src 'self' blob: https:",
     "img-src 'self' data: blob:",
-    "style-src 'unsafe-inline'",
+    "style-src 'self' 'unsafe-inline'",
     "base-uri 'none'",
     "frame-ancestors 'self'",
 ].join("; ");
+function formatDuration(totalSec) {
+    const sec = Math.max(0, Math.round(totalSec));
+    const minutes = Math.floor(sec / 60);
+    return minutes ? `${minutes}m ${String(sec % 60).padStart(2, "0")}s` : `${sec}s`;
+}
 // What was said is not repeated here: every voice turn is already in the chat.
 function recordText(input) {
     if (input.kind === "start")
@@ -96,6 +103,7 @@ function refusalText(status, text) {
     }
     return typeof message === "string" && message ? message : `supply ${status}: ${text.slice(0, 300)}`;
 }
+const CALL_FILES = { "main.js": "text/javascript; charset=utf-8", "main.css": "text/css; charset=utf-8" };
 function registerCallPage(api) {
     const shared = { "Content-Security-Policy": CALL_CSP, "Cache-Control": "no-store" };
     api.registerHttpRoute({
@@ -104,9 +112,11 @@ function registerCallPage(api) {
         auth: "plugin",
         handler(req, res) {
             const { pathname } = new URL(req.url ?? "/", "http://localhost");
-            if (pathname === "/plugins/anam-avatar/call/bundle.js") {
-                res.writeHead(200, { ...shared, "Content-Type": "text/javascript; charset=utf-8" });
-                res.end(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "call-frame.js")));
+            const file = pathname.slice("/plugins/anam-avatar/call/".length);
+            if (Object.hasOwn(CALL_FILES, file)) {
+                // Its address names the version, so a new one is never answered from the cache.
+                res.writeHead(200, { "Content-Type": CALL_FILES[file], "Cache-Control": "private, max-age=31536000, immutable" });
+                res.end(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "call", file)));
             }
             else if (pathname === "/plugins/anam-avatar/call") {
                 res.writeHead(200, {

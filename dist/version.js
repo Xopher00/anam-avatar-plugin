@@ -1,3 +1,3 @@
 // Part of the call page's address, so a browser cannot pair this panel
-// with a leftover page. A test keeps it equal to package.json.
-export const VERSION = "0.5.4-992ba9b";
+// with a leftover page. The build takes it from package.json.
+export const VERSION = "0.6.0-d92e3f8";

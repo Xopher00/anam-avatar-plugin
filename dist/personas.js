@@ -1,3 +1,4 @@
+// Persona records live in the supply's database; this translates them.
 export const SAVE_PERSONA = "anam-avatar.savePersona";
 export function fromSupply(row) {
     return {
