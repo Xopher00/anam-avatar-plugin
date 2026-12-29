@@ -2,6 +2,7 @@
   "name": "openclaw-plugin-anam-avatar",
   "version": "0.8.1",
   "type": "module",
+  "license": "MIT",
   "private": true,
   "scripts": {
     "build": "node scripts/stamp-version.mjs && npm run check && npm run build:call && openclaw plugins build && npm run validate && node scripts/check-build.mjs",

@@ -1,3 +1,7 @@
 dist/
 node_modules/
 test-results/
+.aislop/
+/STATE.md
+/LOG.md
+/LAST-SESSION.md
