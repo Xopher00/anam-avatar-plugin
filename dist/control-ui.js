@@ -1,5 +1,5 @@
 // OpenClaw's side of the call: it shows the call page and gives it OpenClaw's own connection.
-import { expose, windowEndpoint } from "comlink";
+import { expose } from "comlink";
 import { defineControlUiPlugin } from "openclaw/plugin-sdk/control-ui";
 import { createFeatureClient } from "openclaw/plugin-sdk/feature-contract";
 import { contract } from "./contract.js";
@@ -7,22 +7,63 @@ import { SAVE_PERSONA } from "./personas.js";
 import { VERSION } from "./version.js";
 // Kept out of the page's address, because a reload must not start a call.
 let callRequested = false;
-function mount(container, { host, props }) {
-    const startAtOnce = callRequested;
-    callRequested = false;
-    const feature = createFeatureClient(contract, host);
-    const frame = document.createElement("iframe");
-    frame.src = `/plugins/anam-avatar/call?v=${VERSION}`;
-    frame.allow = "microphone; autoplay; fullscreen";
-    frame.title = "Video call";
-    // OpenClaw's side panel is a flex row: without a width the frame is 0 pixels wide there.
-    frame.style.cssText = "display:block;width:100%;height:calc(100dvh - 120px);max-height:100%;min-height:320px;border:0;border-radius:16px";
-    container.append(frame);
+// In storage, because a phone can kill the tab in a call: Anam then counts the session
+// until its own limit and refuses the next one.
+const OPEN_SESSION = "anam-avatar.open-session";
+const END_LEFTOVER_MS = 5_000;
+const featureOf = (host) => createFeatureClient(contract, host);
+/** The calls to supply that must also happen when the call page is gone. */
+function keepCall(feature) {
+    let running;
+    const forget = (sessionId) => {
+        if (localStorage.getItem(OPEN_SESSION) === sessionId)
+            localStorage.removeItem(OPEN_SESSION);
+    };
+    const endSession = async (sessionId) => {
+        await feature.invoke("end_session", { sessionId });
+        forget(sessionId);
+    };
+    const endLeftover = async () => {
+        const sessionId = localStorage.getItem(OPEN_SESSION);
+        if (sessionId)
+            await endSession(sessionId).catch((error) => console.warn(`anam-avatar: leftover session not ended: ${String(error)}`));
+    };
+    const offered = {
+        async startSession(input) {
+            const leftover = localStorage.getItem(OPEN_SESSION);
+            if (leftover) {
+                const limit = new Promise((resolve) => { setTimeout(resolve, END_LEFTOVER_MS); });
+                await Promise.race([endLeftover(), limit]);
+                // One try: supply refuses a session it no longer knows, and that must not slow every start.
+                forget(leftover);
+            }
+            return feature.invoke("start_session", input);
+        },
+        sessionOpened: (sessionId) => localStorage.setItem(OPEN_SESSION, sessionId),
+        endSession,
+        async record(record) {
+            running = record.kind === "start" ? { record, at: Date.now() } : undefined;
+            await feature.invoke("handover", record);
+        },
+    };
+    return {
+        offered,
+        leave() {
+            void endLeftover();
+            if (!running)
+                return;
+            const { record, at } = running;
+            running = undefined;
+            feature.invoke("handover", { ...record, kind: "end", durationSec: (Date.now() - at) / 1000, reason: "the call page was closed" })
+                .catch((error) => console.warn(`anam-avatar: call record failed: ${String(error)}`));
+        },
+    };
+}
+function followAgent(host) {
     const subscriptionId = `anam-avatar-${crypto.randomUUID()}`;
     let stopEvents = () => { };
     let unfollow = () => { };
     const offered = {
-        open: () => ({ version: VERSION, startAtOnce, ...(props?.sessionKey ? { chatKey: props.sessionKey } : {}) }),
         onAgentEvent(listener) {
             stopEvents();
             stopEvents = host.onEvent("agent", (payload) => {
@@ -30,13 +71,33 @@ function mount(container, { host, props }) {
                 listener({ stream, ...(sessionKey ? { sessionKey } : {}), data: { phase: data?.phase, name: data?.name } });
             });
         },
-        async follow(sessionKey) {
-            await host.request("sessions.messages.subscribe", { key: sessionKey, subscriptionId });
-            unfollow = () => void host.request("sessions.messages.unsubscribe", { key: sessionKey, subscriptionId }).catch(() => { });
+        async follow(key) {
+            await host.request("sessions.messages.subscribe", { key, subscriptionId });
+            unfollow = () => void host.request("sessions.messages.unsubscribe", { key, subscriptionId }).catch(() => { });
         },
-        startSession: (input) => feature.invoke("start_session", input),
-        endSession: async (sessionId) => { await feature.invoke("end_session", { sessionId }); },
-        record: async (record) => { await feature.invoke("handover", record); },
+    };
+    return { offered, stop() { stopEvents(); unfollow(); } };
+}
+function callFrame() {
+    const frame = document.createElement("iframe");
+    frame.src = `/plugins/anam-avatar/call?v=${VERSION}`;
+    frame.allow = "microphone; autoplay; fullscreen";
+    frame.title = "Video call";
+    // OpenClaw's side panel is a flex row: without a width the frame is 0 pixels wide there.
+    frame.style.cssText = "display:block;width:100%;height:calc(100dvh - 120px);max-height:100%;min-height:320px;border:0;border-radius:16px";
+    return frame;
+}
+// OpenClaw cuts the view's own host before it disposes of the view, so the end of a call needs the plugin's.
+function mount(container, { host, props }, pluginHost) {
+    const startAtOnce = callRequested;
+    callRequested = false;
+    const feature = featureOf(host);
+    const call = keepCall(featureOf(pluginHost));
+    const agent = followAgent(host);
+    const offered = {
+        ...call.offered,
+        ...agent.offered,
+        open: () => ({ version: VERSION, startAtOnce, ...(props?.sessionKey ? { chatKey: props.sessionKey } : {}) }),
         async log(text) {
             console.warn(`anam-avatar: ${text}`);
             await feature.invoke("log", { text: text.slice(0, 1000) }).catch(() => { });
@@ -50,11 +111,24 @@ function mount(container, { host, props }) {
             return host.agents.rows.map(({ id }) => id);
         },
     };
-    expose(offered, windowEndpoint(frame.contentWindow, window, location.origin), [location.origin]);
+    const frame = callFrame();
+    // A channel for each load, not the shared window: there a page opened earlier would answer too.
+    let port;
+    frame.onload = () => {
+        port?.close();
+        const channel = new MessageChannel();
+        port = channel.port1;
+        expose(offered, port);
+        frame.contentWindow?.postMessage("anam-avatar:host", location.origin, [channel.port2]);
+    };
+    container.append(frame);
+    window.addEventListener("pagehide", call.leave);
     return {
         dispose() {
-            stopEvents();
-            unfollow();
+            window.removeEventListener("pagehide", call.leave);
+            call.leave();
+            port?.close();
+            agent.stop();
             frame.remove();
         },
     };
@@ -62,7 +136,7 @@ function mount(container, { host, props }) {
 export default defineControlUiPlugin({
     id: contract.pluginId,
     activate(host) {
-        const page = { id: "avatar", label: "Anam Avatar", mount };
+        const page = { id: "avatar", label: "Anam Avatar", mount: (container, view) => mount(container, view, host) };
         host.ui.registerNavigation({ id: "avatar", label: "Anam Avatar", page: { id: "avatar" }, icon: "video" });
         host.ui.registerPage(page);
         host.ui.registerPanel({ ...page, id: "call", icon: "video" });

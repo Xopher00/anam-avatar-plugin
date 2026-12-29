@@ -1,6 +1,6 @@
 {
   "name": "openclaw-plugin-anam-avatar",
-  "version": "0.6.0-d92e3f8",
+  "version": "0.6.1-d800274",
   "type": "module",
   "private": true,
   "scripts": {
