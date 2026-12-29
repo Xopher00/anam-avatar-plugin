@@ -34,7 +34,7 @@ const CHANNEL_WAIT_MS = 15_000;
 /** A delivery failure makes the SDK replace its signalling socket; a resend
  * written at once goes to the dying socket and fails with it. Wait for the
  * new socket, as Anam's own resend guidance says. */
-const RESEND_WAIT_MS = 1_000;
+const RESEND_WAIT_MS = 500; // Anam's resend example: sleep 0.5s before the first attempt.
 
 export const isConcurrencyRefusal = (error: unknown) =>
   error instanceof ClientError && error.code === ErrorCode.CLIENT_ERROR_CODE_MAX_CONCURRENT_SESSIONS_REACHED;
