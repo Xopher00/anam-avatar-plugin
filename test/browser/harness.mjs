@@ -42,7 +42,7 @@ const personas = [
 const answers = {
   personas: () => ({ personas }),
   start_session: () => ({ sessionToken: "${token}", idleVideoUrl: "/idle.webm" }),
-  end_session: () => ({ ended: true }),
+  end_session: async ({ sessionId }) => { await fetch("/supply-ends?" + sessionId, { keepalive: true }); return { ended: true }; },
   handover: (record) => { window.records.push(record); return { recorded: true }; },
   log: ({ text }) => { window.lines.push(text); return { recorded: true }; },
 };
@@ -55,10 +55,21 @@ const host = {
 const pages = {};
 const key = { sessionKey: "agent:main:chat" };
 plugin.activate({
+  ...host,
   navigation: { openPage: ({ id, params }) => pages[id].mount(document.body, { host, props: params }) },
   ui: {
     registerNavigation() {},
-    registerPage(page) { pages[page.id] = page; if (!view) page.mount(document.body, { host, props: key }); },
+    registerPage(page) {
+      pages[page.id] = page;
+      // OpenClaw cuts the connection it gave a view before it disposes of the view.
+      window.openCall = () => {
+        let cut = false;
+        const invoke = async (...call) => { if (cut) throw new Error("aborted"); return host.client.invoke(...call); };
+        const view = page.mount(document.body, { host: { ...host, client: { ...host.client, invoke } }, props: key });
+        window.shown = { dispose() { cut = true; view.dispose(); } };
+      };
+      if (!view) window.openCall();
+    },
     registerPanel(panel) {
       if (view !== "panel") return;
       const row = document.body.appendChild(document.createElement("div"));
@@ -84,12 +95,14 @@ export class FakeAnam {
   open = 0;
 
   startSession() {
-    if (this.refusals > 0) {
-      this.refusals--;
+    // The real Anam goes on counting a session that only the browser has stopped.
+    if (this.refusals > 0 || this.counted) {
+      this.refusals = Math.max(0, this.refusals - 1);
       return { status: 429, body: { error: "Concurrent session limit reached", message: "one at a time" } };
     }
+    this.counted = `s-${++this.sessions}`;
     return { status: 200, body: {
-      sessionId: `s-${++this.sessions}`, engineHost: "connect.anam.ai", engineProtocol: "https", signallingEndpoint: "/ws",
+      sessionId: this.counted, engineHost: "connect.anam.ai", engineProtocol: "https", signallingEndpoint: "/ws",
       clientConfig: { heartbeatIntervalSeconds: 5, maxWsReconnectionAttempts: 5, iceServers: [] },
     } };
   }
@@ -162,7 +175,7 @@ async function chatEndpoint(request, response, asked) {
   response.end("data: [DONE]\n\n");
 }
 
-function site(files, asked) {
+function site(files, asked, anam) {
   const source = readFileSync("src/index.ts", "utf8");
   const callHtml = source.match(/const CALL_HTML = `([\s\S]*?)`;/)[1].replaceAll("${VERSION}", "test");
   const csp = [...source.match(/const CALL_CSP = \[([\s\S]*?)\]\.join/)[1].matchAll(/^\s*"(.*)",$/gm)].map((line) => line[1]).join("; ");
@@ -170,6 +183,10 @@ function site(files, asked) {
   return createSite((request, response) => {
     const path = request.url.split("?")[0];
     if (path === "/v1/chat/completions") return chatEndpoint(request, response, asked);
+    if (path === "/supply-ends") {
+      if (request.url.endsWith(`?${anam.counted}`)) anam.counted = "";
+      return response.end();
+    }
     if (!files[path]) { response.writeHead(404); return response.end(); }
     const [type, content] = files[path];
     response.writeHead(200, { "Content-Type": type, ...(path.endsWith("/call") ? { "Content-Security-Policy": csp } : {}) });
@@ -192,7 +209,7 @@ export const test = base.extend({
       "/plugins/anam-avatar/call/main.js": ["text/javascript", short ? built.short : built.normal],
       "/plugins/anam-avatar/call/main.css": ["text/css", built.css],
     };
-    const port = await listen(site(files, asked));
+    const port = await listen(site(files, asked, anam));
     const context = await browser.newContext({ viewport, hasTouch, isMobile, userAgent });
     await anam.replace(context);
     anam.peer = await context.newPage();
