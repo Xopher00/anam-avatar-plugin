@@ -121,6 +121,20 @@ export class FakeAnam {
     await this.tell(session, "speechText", { message_id: id, content_index: 0, content: text, role: "user", end_of_speech: true, interrupted: false });
   }
 
+  /** One user message in pieces under one id; only the last piece ends the speech. */
+  async hearsPieces(pieces) {
+    const session = `s-${this.sessions}`, id = crypto.randomUUID();
+    await this.tell(session, "userSpeechStarted", {});
+    await this.tell(session, "userSpeechEnded", {});
+    await pause(100);
+    for (const [index, content] of pieces.entries()) {
+      await this.tell(session, "speechText", {
+        message_id: id, content_index: index, content, role: "user",
+        end_of_speech: index === pieces.length - 1, interrupted: false,
+      });
+    }
+  }
+
   /** Takes the place of every host but this machine, so no test can reach the real Anam. */
   async replace(context) {
     await context.route((url) => url.hostname !== "127.0.0.1", async (route) => {
