@@ -113,6 +113,7 @@ combine a new panel with an old call page.
 | `src/persona-ui.ts` | The list of personas and the form to change them |
 | `src/control-ui.ts` | The call screen and its link to OpenClaw's chat |
 | `src/call-session.ts` | One call: words, answers, change of session |
+| `src/call-timing.ts` | The log lines with the times of each turn and each change of session |
 | `src/call-frame.ts`, `src/call-logic.ts` | The page that runs the Anam SDK. It has its own security policy because the Control UI's policy blocks the SDK |
 
 Background and sources: `RESEARCH.md`.

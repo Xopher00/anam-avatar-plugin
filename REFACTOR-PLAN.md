@@ -38,6 +38,15 @@ The check: one throwaway turn operation plus one event type, run once against th
 
 Where it may fail: events may not reach the panel (scope, service start order — the emitter throws until the gateway service starts); partial replies may arrive too coarse for speech; the transcript may not appear in chat. Any of those changes item 2's shape, possibly back to a repaired chat link. Report findings before proceeding. Delete the throwaway either way.
 
+Result, 2026-12-29, measured on a local gateway (OpenClaw 2026.12.19) with a fake model, not on the live one:
+
+- Contract events reach the panel in order, about every 100 ms. The turn lands in the chat. An exec approval holds the run, which goes on once approved. A second turn queues.
+- An aborted `runEmbeddedAgent` turn leaves no partial answer in the chat; `chat.abort` keeps it.
+- The chat link already gives the panel what step 2 wanted: `agent` events carry tool start, progress and end, and `waiting-approval`; `chat.abort` cancelled in 58 ms.
+- From words to first text, median of 6: 604 ms by chat, 497 ms by `runEmbeddedAgent`. Subscribing took 9 ms.
+
+The owner decided the same day to repair the chat link and to skip the live check. Step 2 is rewritten accordingly.
+
 ## Step 1 — Timing logs, no behaviour change
 
 Point: every later step is judged against numbers. Today `plugin_log` at supply holds endings only.
@@ -46,17 +55,22 @@ Log structured lines through the existing `log` operation (1,000-character cap):
 
 Proof: the browser test harness (step 6) shows the lines for a scripted call; one real call by the owner shows them for his path. If a segment cannot be measured from where the code sits, say which and why instead of estimating it.
 
-## Step 2 — Brain server-side
+What the lines hold: `turn {…}` counts in ms from the end of speech, `session change {…}` from the moment the change starts. Two segments differ from the list above:
 
-Point: kill the chat-event link and everything it costs — subscribe-per-turn latency, the awaiting gate eating replies, discarded status events, uncancellable runs.
+- First audio is not measured. The SDK has no event for it, and listening to the sound itself needs an `AudioContext`, which can change how a phone plays the call. `firstSpokenMs` is the first text Anam reports as spoken.
+- `oldClosedMs` is the end of the SDK's `stopStreaming()`. On a stop, the SDK sends `CONNECTION_CLOSED` before it closes anything, so step 4 must not wait for that event.
 
-Shape: the panel sends the user's words (spoken transcript or typed) as a feature operation; the gateway plugin runs the agent turn in the chat's own session via `runEmbeddedAgent` and streams reply deltas, commentary, and tool progress back as contract events carrying the turn id. The panel feeds deltas to the frame's talk stream and owns delivery (step 3). Barge-in aborts via `abortSignal`, subject to the owner's policy choice below. Tool progress becomes visible state and, past a threshold the owner sets, a short spoken line — never tool names or commands spoken aloud unless he says so.
+## Step 2 — Repair the chat link
 
-Deleted: `linkChat`, subscribe-per-turn, the awaiting gate, chat-event correlation, the stop-phrase regex as the only abort path.
+Point: end the silence during tools and make a run cancellable. The agent turn stays where it is, an ordinary `chat.send` in the chat's own session.
 
-Where it may fail: step 0's unknowns; delta granularity capping how responsive speech can feel (then block-reply chunking tuned for speech, or accept and measure); exec approvals surfacing only in chat (then the call screen says approval is waiting in chat — do not invent an approval bridge without the owner's word); a typed chat message during a live call running in the same session queue (policy: spoken or silent — owner's choice, default silent until he says otherwise).
+Shape: the panel also listens to the host's `agent` events. Tool start, progress and end, and a waiting approval, become visible state and, past a threshold the owner sets, a short spoken line — never tool names or commands spoken aloud unless the owner says so. Barge-in cancels through `chat.abort`, subject to the owner's policy choice below. Subscribing moves from every turn to the start of the call and each reconnect.
 
-Proof: scripted call in the harness with a fake turn stream including a long tool call — progress visible, no dead air, barge-in cancels; timing log shows the send segment shrink against step 1's baseline.
+Deleted: subscribe-per-turn, the stop-phrase regex as the only abort path. The awaiting gate stays until a case shows it drops a reply; words sent during an answer were answered in full in step 0.
+
+Where it may fail: `agent` events differing between model providers (step 0 used one fake model); exec approvals are given in chat (the call screen says approval is waiting there — do not invent an approval bridge without the owner's word); a typed chat message during a live call joining the running turn (policy: spoken or silent — owner's choice, default silent until the owner says otherwise).
+
+Proof: scripted call in the harness with fake `agent` and `chat` events including a long tool call — progress visible, no dead air, barge-in cancels.
 
 ## Step 3 — One owner in the panel; frame as media renderer
 
