@@ -2,11 +2,11 @@ import pRetry from "p-retry";
 import { and, assign, emit, fromPromise, setup, stateIn } from "xstate";
 import type { RealtimeVoiceAdapter } from "@assistant-ui/react";
 import type { Remote } from "comlink";
-import { CallTiming } from "../call-timing.js";
+import { CallTiming } from "../call-timing.ts";
 import type { AgentEvent, Host, Orientation, SessionToken } from "../host.js";
 import type { PersonaRecord } from "../personas.js";
-import { Agent } from "./agent.js";
-import { Anam, isConcurrencyRefusal, type AnamReport, type Microphone } from "./anam.js";
+import { Agent } from "./agent.ts";
+import { Anam, isConcurrencyRefusal, type AnamReport, type Microphone } from "./anam.ts";
 
 // Anam's free plan ends a session at 180 s. From 135 s the change waits for a pause, until 170 s.
 const CHANGE_FROM_MS = 135_000;
