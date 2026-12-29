@@ -1,6 +1,10 @@
 import {
-  AnamEvent, ClientError, ErrorCode, MessageRole, TalkMessageStreamState, createClient, type AnamClient, type Message, type MessageStreamEvent,
+  AnamEvent, ClientError, ErrorCode, MessageRole, createClient, type AnamClient, type Message, type MessageStreamEvent,
 } from "@anam-ai/js-sdk";
+import {
+  belongsTo, markStream, newDeliveryRecord, recordConfirmed, recordRemainder, recordSent, recordSpoken,
+  recordStream, recordText, streamOf, unconfirmedTail, type DeliveryRecord,
+} from "./delivery-record.js";
 
 export type AnamReport =
   | { type: "anam.ready"; sessionId: string }
@@ -15,6 +19,7 @@ export type AnamReport =
   | { type: "anam.interrupted" }
   | { type: "anam.spoken" }
   | { type: "anam.undelivered" }
+  | { type: "anam.noChannel" }
   | { type: "anam.overtaken"; sessionId: string }
   | { type: "anam.warning"; text: string }
   | { type: "anam.microphone"; microphone: Microphone };
@@ -23,32 +28,37 @@ export type AnamReport =
 export interface Microphone { stream?: MediaStream; refused?: string }
 
 type TalkStream = ReturnType<AnamClient["createTalkMessageStream"]>;
-/** All the agent says to the same words. Each of its messages has a talk stream. */
-interface Answer { text: string; spoken: number; quiet: boolean; complete: boolean; streams: TalkStream[] }
 
-const SILENCED = [TalkMessageStreamState.INTERRUPTED, TalkMessageStreamState.DELIVERY_FAILED];
-const NOTHING_SAID: Answer = { text: "", spoken: 0, quiet: true, complete: true, streams: [] };
+/** How long a session may go without its data channel before the call ends. */
+const CHANNEL_WAIT_MS = 15_000;
+/** A delivery failure makes the SDK replace its signalling socket; a resend
+ * written at once goes to the dying socket and fails with it. Wait for the
+ * new socket, as Anam's own resend guidance says. */
+const RESEND_WAIT_MS = 500; // Anam's resend example: sleep 0.5s before the first attempt.
 
 export const isConcurrencyRefusal = (error: unknown) =>
   error instanceof ClientError && error.code === ErrorCode.CLIENT_ERROR_CODE_MAX_CONCURRENT_SESSIONS_REACHED;
-
-const visible = (text: string) => text.replace(/\s/g, "").length;
-
-/** What is left of `text` after its first `spoken` visible characters. */
-export function unheard(text: string, spoken: number): string {
-  let seen = 0;
-  for (let i = 0; i < text.length; i++) {
-    if (seen >= spoken) return text.slice(i);
-    if (/\S/.test(text[i]!)) seen++;
-  }
-  return "";
-}
 
 /** One Anam session at a time on one video element, and the answer it is speaking. */
 export class Anam {
   private client: AnamClient | undefined;
   private ready = false;
-  private answer = { ...NOTHING_SAID };
+  /** The data channel carries interrupts; anything sent before it opens is dropped. */
+  private channelOpen = false;
+  private channelTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The delivery record of the answer being written and spoken. */
+  private record: DeliveryRecord = newDeliveryRecord();
+  /** Live talk streams of this session, by correlation id. */
+  private streams = new Map<string, TalkStream>();
+  /** The persona is not speaking right now. */
+  private quiet = true;
+  /** An interrupt for this record, waiting for the data channel. */
+  private pendingInterrupt: DeliveryRecord | undefined;
+  /** The changeover remainder of this record, waiting for the data channel. */
+  private pendingRemainder: { record: DeliveryRecord; text: string } | undefined;
+  /** One delivery-failure resend per answer, never a loop. */
+  private resent = false;
+  private resendTimer: ReturnType<typeof setTimeout> | undefined;
   /** User messages already reported. On the instance, not the client, so a session changeover cannot report them again. */
   private reported = new Set<string>();
   private video!: HTMLVideoElement;
@@ -74,6 +84,15 @@ export class Anam {
   async start(token: string, muted: boolean) {
     const client = createClient(token);
     this.client = client;
+    this.channelOpen = false;
+    clearTimeout(this.channelTimer);
+    // Interrupts and the changeover remainder ride the data channel. A session
+    // whose channel never opens cannot be interrupted, so the call ends plainly.
+    this.channelTimer = setTimeout(() => {
+      if (this.client !== client || this.channelOpen) return;
+      this.report({ type: "anam.warning", text: `the data channel did not open in ${CHANNEL_WAIT_MS}ms; ending the call` });
+      this.report({ type: "anam.noChannel" });
+    }, CHANNEL_WAIT_MS);
     if (muted) client.muteInputAudio();
     this.listen(client);
     try {
@@ -94,7 +113,12 @@ export class Anam {
     const { client } = this;
     this.client = undefined;
     this.ready = false;
-    if (!this.silenced) this.answer.streams = [];
+    this.channelOpen = false;
+    clearTimeout(this.channelTimer);
+    // The record stays: the next session speaks its remainder. Its streams are gone.
+    this.streams.clear();
+    this.pendingInterrupt = undefined;
+    clearTimeout(this.resendTimer);
     await client?.stopStreaming();
   }
 
@@ -105,45 +129,72 @@ export class Anam {
 
   startAnswer() {
     this.endMessage();
-    this.answer = { ...NOTHING_SAID, complete: false, streams: [] };
+    this.record = newDeliveryRecord();
+    this.quiet = true;
+    this.resent = false;
+    clearTimeout(this.resendTimer);
+    // An interrupt still waiting would stop this answer instead of the last one.
+    this.pendingInterrupt = undefined;
+    this.pendingRemainder = undefined;
   }
 
   say(piece: string) {
-    if (this.silenced) return;
-    this.answer.text += piece;
-    if (this.ready) this.speak(piece);
+    // Record first, before any gating: a failed or interrupted stream must
+    // never make the agent's words vanish from the record.
+    recordText(this.record, piece);
+    if (this.record.dropped || !this.ready) return;
+    // New words must not overtake a remainder still waiting for the channel.
+    if (this.pendingRemainder?.record === this.record) {
+      this.pendingRemainder.text += piece;
+      return;
+    }
+    this.speak(piece);
   }
 
   /** At the start of a tool: Anam closes a stream after 15 s without text, and a tool can take longer. */
   endMessage() {
-    const stream = this.answer.streams.at(-1);
-    if (stream?.isActive()) void stream.endMessage();
+    const stream = this.liveStream();
+    if (!stream) return;
+    markStream(this.record, stream.getCorrelationId(), "ended");
+    void stream.endMessage();
   }
 
   completeAnswer() {
-    this.answer.complete = true;
+    this.record.complete = true;
     this.endMessage();
     // Anam can have said the last message before the agent reports that its work is done.
-    if (this.silenced || this.answer.quiet) this.report({ type: "anam.spoken" });
+    if (this.record.dropped || this.quiet) this.report({ type: "anam.spoken" });
   }
 
   dropAnswer() {
+    this.record.dropped = true;
+    this.pendingRemainder = undefined;
+    clearTimeout(this.resendTimer);
     // Only while it speaks: an interruption on its way would stop the next answer.
-    if (!this.answer.quiet && this.client?.isStreaming()) this.client.interruptPersona();
-    this.answer = { ...NOTHING_SAID, streams: [] };
+    if (this.quiet || !this.client?.isStreaming()) return;
+    if (this.channelOpen) this.client.interruptPersona();
+    else this.pendingInterrupt = this.record;
   }
 
-  private get silenced() {
-    return this.answer.streams.some((stream) => SILENCED.includes(stream.getState()));
+  /** The newest talk stream of this answer that can still take text. */
+  private liveStream(): TalkStream | undefined {
+    for (const stream of [...this.streams.values()].reverse()) {
+      if (stream.isActive() && belongsTo(this.record, stream.getCorrelationId())) return stream;
+    }
+    return undefined;
+  }
+
+  private newStream(): TalkStream {
+    const stream = this.client!.createTalkMessageStream();
+    this.streams.set(stream.getCorrelationId(), stream);
+    recordStream(this.record, stream.getCorrelationId());
+    return stream;
   }
 
   private speak(text: string) {
-    this.answer.quiet = false;
-    let stream = this.answer.streams.at(-1);
-    if (!stream?.isActive()) {
-      stream = this.client!.createTalkMessageStream();
-      this.answer.streams.push(stream);
-    }
+    this.quiet = false;
+    const stream = this.liveStream() ?? this.newStream();
+    recordSent(this.record, stream.getCorrelationId(), text);
     // It rejects when Anam has just closed the stream, and the SDK reports that as an event too.
     stream.streamMessageChunk(text, false).catch(() => {});
   }
@@ -151,11 +202,82 @@ export class Anam {
   private onReady(sessionId: string) {
     this.ready = true;
     this.report({ type: "anam.ready", sessionId });
-    // The last session can have ended in the middle of this answer.
-    const rest = this.silenced ? "" : unheard(this.answer.text, this.answer.spoken);
-    Object.assign(this.answer, { text: rest, spoken: 0 });
-    if (rest.trim()) this.speak(rest);
-    if (this.answer.complete) this.completeAnswer();
+    if (this.record.dropped) return;
+    // The last session can have ended in the middle of this answer. What is
+    // left starts at a sentence boundary: repeat a little, never gap.
+    const rest = recordRemainder(this.record);
+    const complete = this.record.complete;
+    // A fresh record for what this session still has to say, plus whatever
+    // the agent writes next. The old streams belong to the old session.
+    this.record = newDeliveryRecord();
+    this.record.complete = complete;
+    this.resent = false;
+    recordText(this.record, rest);
+    if (!rest.trim()) {
+      if (complete) this.completeAnswer();
+      return;
+    }
+    // The remainder waits for the data channel, so an interrupt can stop it.
+    if (this.channelOpen) this.speak(rest);
+    else this.pendingRemainder = { record: this.record, text: rest };
+    if (complete) this.completeAnswer();
+  }
+
+  private onChannelOpen() {
+    this.channelOpen = true;
+    clearTimeout(this.channelTimer);
+    if (this.pendingInterrupt === this.record && this.record.dropped && !this.quiet) {
+      this.client?.interruptPersona();
+    }
+    this.pendingInterrupt = undefined;
+    const pending = this.pendingRemainder;
+    this.pendingRemainder = undefined;
+    if (pending && pending.record === this.record && !this.record.dropped && this.ready) {
+      this.speak(pending.text);
+      // Pieces the agent wrote while the channel was shut were spoken already:
+      // the SDK queues talk chunks itself. Only the remainder waited.
+      if (this.record.complete) this.completeAnswer();
+    }
+  }
+
+  private onInterrupted(correlationId: string) {
+    if (!belongsTo(this.record, correlationId)) return;
+    markStream(this.record, correlationId, "interrupted");
+    // Our own drop already told the machine; this is the user speaking over it.
+    if (this.record.dropped) return;
+    this.record.dropped = true;
+    this.pendingRemainder = undefined;
+    this.quiet = true;
+    this.report({ type: "anam.interrupted" });
+  }
+
+  private onDeliveryFailed(correlationId: string) {
+    if (!belongsTo(this.record, correlationId)) return;
+    markStream(this.record, correlationId, "delivery-failed");
+    if (this.record.dropped) return;
+    const failed = streamOf(this.record, correlationId)!;
+    // Only what was handed over and Anam never confirmed may repeat, and
+    // never more than this stream carried.
+    const tail = unconfirmedTail(this.record).slice(0, failed.sent.length - failed.confirmed.length);
+    if (!tail.trim()) return;
+    if (this.resent || !this.ready) {
+      this.report({ type: "anam.undelivered" });
+      return;
+    }
+    // One resend on a fresh stream, after the socket replacement. The
+    // record's sent text already holds these words, so only the new
+    // stream's own sent grows.
+    this.resent = true;
+    const record = this.record;
+    this.resendTimer = setTimeout(() => {
+      this.resendTimer = undefined;
+      if (this.record !== record || record.dropped || !this.ready) return;
+      const stream = this.newStream();
+      streamOf(record, stream.getCorrelationId())!.sent = tail;
+      this.quiet = false;
+      stream.streamMessageChunk(tail, false).catch(() => {});
+      if (record.complete) this.endMessage();
+    }, RESEND_WAIT_MS);
   }
 
   private listen(client: AnamClient) {
@@ -164,6 +286,7 @@ export class Anam {
       if (this.client === client) handle(...args);
     };
     client.addListener(AnamEvent.SESSION_READY, mine((id: string) => this.onReady(id)));
+    client.addListener(AnamEvent.DATA_CHANNEL_OPEN, mine(() => this.onChannelOpen()));
     client.addListener(AnamEvent.CONNECTION_CLOSED, mine((reason: string, details?: string) =>
       this.report({ type: "anam.closed", reason: details ? `${reason}: ${details}` : reason })));
     client.addListener(AnamEvent.SERVER_WARNING, mine((text: string) => this.report({ type: "anam.warning", text })));
@@ -173,9 +296,10 @@ export class Anam {
       this.report({ type: "anam.microphone", microphone: { refused } })));
     client.addListener(AnamEvent.INPUT_AUDIO_STREAM_STARTED, mine((stream: MediaStream) =>
       this.report({ type: "anam.microphone", microphone: { stream } })));
-    // Both come late, when typed words may already have begun a new answer: its streams are not silenced.
-    client.addListener(AnamEvent.TALK_STREAM_INTERRUPTED, mine(() => { if (this.silenced) this.report({ type: "anam.interrupted" }); }));
-    client.addListener(AnamEvent.MESSAGE_DELIVERY_FAILED, mine(() => { if (this.silenced) this.report({ type: "anam.undelivered" }); }));
+    // Both carry the correlation id of the stream they belong to. A late one
+    // for an answer already replaced is not this answer's business.
+    client.addListener(AnamEvent.TALK_STREAM_INTERRUPTED, mine((correlationId: string) => this.onInterrupted(correlationId)));
+    client.addListener(AnamEvent.MESSAGE_DELIVERY_FAILED, mine(({ correlationId }) => this.onDeliveryFailed(correlationId)));
     // Anam's cookbook shape: the history event fires when a message is completed,
     // for the persona too, so only the newest unreported user message is a turn.
     // The SDK lists each piece of what a person said under the same id.
@@ -189,14 +313,29 @@ export class Anam {
       const text = newest?.[1].trim();
       if (text) this.report({ type: "anam.heard", text });
     }));
-    client.addListener(AnamEvent.MESSAGE_STREAM_EVENT_RECEIVED, mine(({ role, content, endOfSpeech }: MessageStreamEvent) => {
+    client.addListener(AnamEvent.MESSAGE_STREAM_EVENT_RECEIVED, mine((event: MessageStreamEvent) => {
+      const { role, content, endOfSpeech, correlationId } = event;
       if (role !== MessageRole.PERSONA) return;
-      this.answer.spoken += visible(content);
-      // A stopped answer has no streams, and its last words can still arrive.
-      if (content && this.answer.streams.length > 0 && !this.silenced) this.report({ type: "anam.speaks" });
+      // Persona words with a correlation id belong to that stream or to an
+      // answer already replaced. Without one, they are this answer's.
+      if (correlationId && !belongsTo(this.record, correlationId)) return;
+      if (content) {
+        recordSpoken(this.record, content);
+        // Spoken words were certainly delivered. Without a correlation id,
+        // confirm against the oldest stream still waiting for confirmation.
+        // Only exact prefixes confirm: Anam's reported form can differ, and
+        // a wrong confirmation would leave a gap instead of a repeat.
+        const id = correlationId ?? this.record.streams.find((s) => s.confirmed.length < s.sent.length)?.correlationId;
+        const stream = id ? streamOf(this.record, id) : undefined;
+        if (id && stream?.sent.startsWith(stream.confirmed + content)
+          && this.record.sent.startsWith(this.record.confirmed + content)) {
+          recordConfirmed(this.record, id, content);
+        }
+        if (!this.record.dropped) this.report({ type: "anam.speaks" });
+      }
       if (!endOfSpeech) return;
-      this.answer.quiet = true;
-      this.report({ type: this.answer.complete ? "anam.spoken" : "anam.pauses" });
+      this.quiet = true;
+      if (!this.record.dropped) this.report({ type: this.record.complete ? "anam.spoken" : "anam.pauses" });
     }));
   }
 }
