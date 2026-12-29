@@ -304,6 +304,10 @@ export const callMachine = machine.createMachine({
               { guard: "healthy", target: ".closing", actions: assign({ changeReason: ({ event }) => `closed by Anam: ${event.reason}` }) },
               { target: "#hung-up", actions: assign({ notice: ({ event }) => `Anam ended the call: ${event.reason}` }) },
             ],
+            "anam.noChannel": {
+              target: "#hung-up",
+              actions: assign({ notice: "Anam's call channel never opened, so the call ended." }),
+            },
           },
         },
         turn: {
