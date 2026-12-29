@@ -13,11 +13,6 @@ export const createFeatureClient = (_contract, host) => host.client;
 export const defineControlUiPlugin = (plugin) => plugin;`;
 
 const SHORT = [["CHANGE_FROM_MS = 135_000", "CHANGE_FROM_MS = 5_000"], ["CHANGE_LATEST_MS = 170_000", "CHANGE_LATEST_MS = 7_000"], ["minTimeout: 3_000", "minTimeout: 400"]];
-const STALL = [["STALL_NOTICE_MS = 20_000", "STALL_NOTICE_MS = 1_500"]];
-// The data channel opens late, or never: only the event's timing changes.
-const CHANNEL = [["mine(() => this.onChannelOpen())", "mine(() => setTimeout(() => this.onChannelOpen(), 3_000))"]];
-const NO_CHANNEL = [...CHANNEL.map(([from]) => [from, "mine(() => setTimeout(() => this.onChannelOpen(), 60_000))"]),
-  ["CHANNEL_WAIT_MS = 15_000", "CHANNEL_WAIT_MS = 2_000"]];
 
 async function bundle(entry, options, short) {
   const result = await build({
@@ -27,7 +22,7 @@ async function bundle(entry, options, short) {
       setup(b) {
         b.onResolve({ filter: /^openclaw\// }, () => ({ path: "openclaw", namespace: "stub" }));
         b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: SDK_STUB }));
-        if (short) b.onLoad({ filter: /(machine|anam)\.ts$/ }, ({ path }) => ({ loader: "ts", contents: (short === "stall" ? STALL : short === "channel" ? CHANNEL : short === "nochannel" ? NO_CHANNEL : SHORT).reduce((text, [from, to]) => {
+        if (short) b.onLoad({ filter: /(machine|anam)\.ts$/ }, ({ path }) => ({ loader: "ts", contents: SHORT.reduce((text, [from, to]) => {
           if (!text.includes(from)) return text;
           return text.replace(from, to);
         }, readFileSync(path, "utf8")) }));
@@ -99,16 +94,11 @@ const listen = (server) => new Promise((resolve) => {
 export class FakeAnam {
   sessions = 0;
   refusals = 0;
-  startTakesMs = 0;
   spoken = "";
   open = 0;
-  // The engine stops answering heartbeats, so talk chunks go unconfirmed and their stream fails.
-  // "once" fails only the first talk stream; a resend on a fresh stream is confirmed and spoken.
-  deliveryFails = false;
-  // On the instance, not the socket: a delivery failure makes the SDK replace
-  // its signalling socket, and the resend arrives on the new one.
-  failedStream;
-  confirming = false;
+  // The fake answers the offer, confirms heartbeats, speaks chunks and reports
+  // speech. It does not imitate SDK internals (ack timing, socket replacement,
+  // delivery failure): those are tested in Node at the SDK event surface.
 
   startSession() {
     // The real Anam goes on counting a session that only the browser has stopped.
@@ -133,19 +123,6 @@ export class FakeAnam {
     await this.tell(session, "speechText", { message_id: id, content_index: 0, content: text, role: "user", end_of_speech: true, interrupted: false });
   }
 
-  /** One user message in pieces under one id; only the last piece ends the speech. */
-  async hearsPieces(pieces) {
-    const session = `s-${this.sessions}`, id = crypto.randomUUID();
-    await this.tell(session, "userSpeechStarted", {});
-    await this.tell(session, "userSpeechEnded", {});
-    await pause(100);
-    for (const [index, content] of pieces.entries()) {
-      await this.tell(session, "speechText", {
-        message_id: id, content_index: index, content, role: "user",
-        end_of_speech: index === pieces.length - 1, interrupted: false,
-      });
-    }
-  }
 
   /** Takes the place of every host but this machine, so no test can reach the real Anam. */
   async replace(context) {
@@ -154,7 +131,6 @@ export class FakeAnam {
       if (!url.hostname.endsWith(".anam.ai")) return route.abort();
       const starts = url.pathname.endsWith("/engine/session");
       const { status, body } = starts ? this.startSession() : { status: 200, body: {} };
-      if (starts) await pause(this.startTakesMs);
       return route.fulfill({ status, json: body, headers: { "Access-Control-Allow-Origin": "*" } });
     });
     await context.routeWebSocket(/^wss:\/\/connect\.anam\.ai\//, (socket) => this.serve(socket));
@@ -169,8 +145,6 @@ export class FakeAnam {
     const mouth = setInterval(() => {
       const next = waiting.shift();
       if (!next) return;
-      // An engine that never confirms receipt does not speak the chunk either.
-      if (this.deliveryFails === true || (this.deliveryFails === "once" && next.correlationId === this.failedStream)) return;
       this.spoken += next.content;
       void this.tell(sessionId, "speechText", { message_id: `p${sessionId}-${message}`, content_index: 0, content: next.content, role: "persona", end_of_speech: next.endOfSpeech, interrupted: false, correlationId: next.correlationId }).catch(() => {});
     }, 60);
@@ -181,12 +155,8 @@ export class FakeAnam {
         send("answer", await this.peer.evaluate(([id, offer]) => window.answer(id, offer), [sessionId, payload.connectionDescription]));
         send("sessionready", { sendsHeartbeatAcks: true });
       } else if (actionType === "heartbeat") {
-        if (this.deliveryFails !== true && (this.deliveryFails !== "once" || this.confirming)) send("heartbeat", { seq: payload.seq });
+        send("heartbeat", { seq: payload.seq });
       } else if (actionType === "talkstream") {
-        if (this.deliveryFails === "once") {
-          if (!this.failedStream) this.failedStream = payload.correlationId;
-          else if (payload.correlationId !== this.failedStream) this.confirming = true;
-        }
         if (payload.startOfSpeech) message++;
         waiting.push(payload);
       }
@@ -213,7 +183,6 @@ async function chatEndpoint(request, response, asked) {
   response.writeHead(200, { "Content-Type": "text/event-stream" });
   response.on("close", () => { if (!response.writableEnded) turn.cancelled = true; });
   const send = (content) => response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content } }] })}\n\n`);
-  if (/never answers/.test(words)) { await new Promise((resolve) => response.on("close", resolve)); return; }
   if (/slow tool/.test(words)) {
     for (let i = 0; i < 8; i++) send(`look${i} `);
     await pause(2_500);
@@ -252,14 +221,14 @@ export const test = base.extend({
   built: [async ({}, use) => {
     const page = { format: "iife", tsconfig: "src/call/tsconfig.json" };
     const css = execFileSync("node_modules/.bin/tailwindcss", ["-i", "src/call/styles.css"], { stdio: ["ignore", "pipe", "ignore"] });
-    const [panel, normal, short, stall, channel, nochannel] = await Promise.all([bundle("src/control-ui.ts", { format: "esm" }), bundle("src/call/main.tsx", page), bundle("src/call/main.tsx", page, true), bundle("src/call/main.tsx", page, "stall"), bundle("src/call/main.tsx", page, "channel"), bundle("src/call/main.tsx", page, "nochannel")]);
-    await use({ panel, css, normal, short, stall, channel, nochannel });
+    const [panel, normal, short] = await Promise.all([bundle("src/control-ui.ts", { format: "esm" }), bundle("src/call/main.tsx", page), bundle("src/call/main.tsx", page, true)]);
+    await use({ panel, css, normal, short });
     for (const server of servers) { server.closeAllConnections?.(); server.close(); }
   }, { scope: "worker" }],
   call: async ({ browser, viewport, hasTouch, isMobile, userAgent, built, short }, use) => {
     const anam = new FakeAnam(), asked = [], files = {
       "/panel.js": ["text/javascript", built.panel],
-      "/plugins/anam-avatar/call/main.js": ["text/javascript", short === "stall" ? built.stall : short === "channel" ? built.channel : short === "nochannel" ? built.nochannel : short ? built.short : built.normal],
+      "/plugins/anam-avatar/call/main.js": ["text/javascript", short ? built.short : built.normal],
       "/plugins/anam-avatar/call/main.css": ["text/css", built.css],
     };
     const port = await listen(site(files, asked, anam));
@@ -288,10 +257,8 @@ export const test = base.extend({
         const after = await look();
         return !after.paused && !after.muted && after.width > 0 && after.time > before.time;
       },
-      agentEvent: (stream, data) => page.evaluate(([stream, data]) => { for (const l of window.agentListeners) l({ sessionKey: "agent:main:chat", stream, data }); }, [stream, data]),
       tokens: () => page.evaluate(() => window.tokens),
       lines: () => page.evaluate(() => window.lines),
-      records: () => page.evaluate(() => window.records),
     });
     await context.close();
   },
