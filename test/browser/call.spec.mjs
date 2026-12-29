@@ -130,6 +130,16 @@ test("speaking over the avatar silences that message, and the agent goes on", as
   await expect.poll(() => call.anam.spoken.endsWith(SHORT)).toBe(true);
 });
 
+test("a talk chunk the engine never confirms is reported as not spoken", async ({ call }) => {
+  await call.open();
+  await call.press("Connect");
+  await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
+  call.anam.deliveryFails = true;
+  await call.anam.hears("a short one");
+  await expect(call.frame.getByRole("alert")).toHaveText("Part of the answer was not spoken. It is in the chat.", { timeout: 10_000 });
+  await expect(call.status).toHaveText("Listening");
+});
+
 test("hanging up while it connects leaves no session open", async ({ call }) => {
   call.anam.startTakesMs = 1_500;
   await call.open();
