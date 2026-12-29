@@ -13,6 +13,7 @@ export const createFeatureClient = (_contract, host) => host.client;
 export const defineControlUiPlugin = (plugin) => plugin;`;
 
 const SHORT = [["CHANGE_FROM_MS = 135_000", "CHANGE_FROM_MS = 5_000"], ["CHANGE_LATEST_MS = 170_000", "CHANGE_LATEST_MS = 7_000"], ["minTimeout: 3_000", "minTimeout: 400"]];
+const STALL = [["STALL_NOTICE_MS = 20_000", "STALL_NOTICE_MS = 1_500"]];
 
 async function bundle(entry, options, short) {
   const result = await build({
@@ -22,7 +23,7 @@ async function bundle(entry, options, short) {
       setup(b) {
         b.onResolve({ filter: /^openclaw\// }, () => ({ path: "openclaw", namespace: "stub" }));
         b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: SDK_STUB }));
-        if (short) b.onLoad({ filter: /machine\.ts$/ }, ({ path }) => ({ loader: "ts", contents: SHORT.reduce((text, [from, to]) => {
+        if (short) b.onLoad({ filter: /machine\.ts$/ }, ({ path }) => ({ loader: "ts", contents: (short === "stall" ? STALL : SHORT).reduce((text, [from, to]) => {
           if (!text.includes(from)) throw new Error(`${from} is not in machine.ts`);
           return text.replace(from, to);
         }, readFileSync(path, "utf8")) }));
@@ -97,6 +98,8 @@ export class FakeAnam {
   startTakesMs = 0;
   spoken = "";
   open = 0;
+  // The engine stops answering heartbeats, so talk chunks go unconfirmed and their stream fails.
+  deliveryFails = false;
 
   startSession() {
     // The real Anam goes on counting a session that only the browser has stopped.
@@ -119,6 +122,20 @@ export class FakeAnam {
     await this.tell(session, "userSpeechEnded", {});
     await pause(100);
     await this.tell(session, "speechText", { message_id: id, content_index: 0, content: text, role: "user", end_of_speech: true, interrupted: false });
+  }
+
+  /** One user message in pieces under one id; only the last piece ends the speech. */
+  async hearsPieces(pieces) {
+    const session = `s-${this.sessions}`, id = crypto.randomUUID();
+    await this.tell(session, "userSpeechStarted", {});
+    await this.tell(session, "userSpeechEnded", {});
+    await pause(100);
+    for (const [index, content] of pieces.entries()) {
+      await this.tell(session, "speechText", {
+        message_id: id, content_index: index, content, role: "user",
+        end_of_speech: index === pieces.length - 1, interrupted: false,
+      });
+    }
   }
 
   /** Takes the place of every host but this machine, so no test can reach the real Anam. */
@@ -151,7 +168,9 @@ export class FakeAnam {
       const { actionType, payload } = JSON.parse(raw);
       if (actionType === "offer") {
         send("answer", await this.peer.evaluate(([id, offer]) => window.answer(id, offer), [sessionId, payload.connectionDescription]));
-        send("sessionready", {});
+        send("sessionready", { sendsHeartbeatAcks: true });
+      } else if (actionType === "heartbeat") {
+        if (!this.deliveryFails) send("heartbeat", { seq: payload.seq });
       } else if (actionType === "talkstream") {
         if (payload.startOfSpeech) message++;
         waiting.push(payload);
@@ -179,6 +198,7 @@ async function chatEndpoint(request, response, asked) {
   response.writeHead(200, { "Content-Type": "text/event-stream" });
   response.on("close", () => { if (!response.writableEnded) turn.cancelled = true; });
   const send = (content) => response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content } }] })}\n\n`);
+  if (/never answers/.test(words)) { await new Promise((resolve) => response.on("close", resolve)); return; }
   if (/slow tool/.test(words)) {
     for (let i = 0; i < 8; i++) send(`look${i} `);
     await pause(2_500);
@@ -216,14 +236,14 @@ export const test = base.extend({
   built: [async ({}, use) => {
     const page = { format: "iife", tsconfig: "src/call/tsconfig.json" };
     const css = execFileSync("node_modules/.bin/tailwindcss", ["-i", "src/call/styles.css"], { stdio: ["ignore", "pipe", "ignore"] });
-    const [panel, normal, short] = await Promise.all([bundle("src/control-ui.ts", { format: "esm" }), bundle("src/call/main.tsx", page), bundle("src/call/main.tsx", page, true)]);
-    await use({ panel, css, normal, short });
+    const [panel, normal, short, stall] = await Promise.all([bundle("src/control-ui.ts", { format: "esm" }), bundle("src/call/main.tsx", page), bundle("src/call/main.tsx", page, true), bundle("src/call/main.tsx", page, "stall")]);
+    await use({ panel, css, normal, short, stall });
     for (const server of servers) { server.closeAllConnections?.(); server.close(); }
   }, { scope: "worker" }],
   call: async ({ browser, viewport, hasTouch, isMobile, userAgent, built, short }, use) => {
     const anam = new FakeAnam(), asked = [], files = {
       "/panel.js": ["text/javascript", built.panel],
-      "/plugins/anam-avatar/call/main.js": ["text/javascript", short ? built.short : built.normal],
+      "/plugins/anam-avatar/call/main.js": ["text/javascript", short === "stall" ? built.stall : short ? built.short : built.normal],
       "/plugins/anam-avatar/call/main.css": ["text/css", built.css],
     };
     const port = await listen(site(files, asked, anam));

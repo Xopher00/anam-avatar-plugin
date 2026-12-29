@@ -71,6 +71,22 @@ test("a turn is asked in the chat, spoken and written; a tool shows; new words c
   expect((await call.lines()).join("\n")).not.toMatch(/short|long/);
 });
 
+test("words heard in pieces are asked once, whole, and the next words are not joined to them", async ({ call }) => {
+  await call.open();
+  await call.press("Connect");
+  await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
+
+  await call.anam.hearsPieces(["a short ", "one"]);
+  await expect.poll(() => call.anam.spoken).toBe(SHORT);
+  await expect(call.status).toHaveText("Listening");
+  // The persona finishing fires the history event again with the same user message in it.
+  expect(call.asked.map(({ words }) => words)).toEqual(["a short one"]);
+
+  await call.anam.hears("another short one");
+  await expect.poll(() => call.anam.spoken).toBe(SHORT + SHORT);
+  expect(call.asked.map(({ words }) => words)).toEqual(["a short one", "another short one"]);
+});
+
 // Anam reports a moment late that it stopped the old answer, and that threw the new one away.
 test("words typed over a speaking avatar are answered aloud, and speaking works after typing", async ({ call }) => {
   await call.open();
@@ -112,6 +128,16 @@ test("speaking over the avatar silences that message, and the agent goes on", as
   expect(call.anam.spoken).not.toContain("long109");
   await call.anam.hears("a short one");
   await expect.poll(() => call.anam.spoken.endsWith(SHORT)).toBe(true);
+});
+
+test("a talk chunk the engine never confirms is reported as not spoken", async ({ call }) => {
+  await call.open();
+  await call.press("Connect");
+  await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
+  call.anam.deliveryFails = true;
+  await call.anam.hears("a short one");
+  await expect(call.frame.getByRole("alert")).toHaveText("Part of the answer was not spoken. It is in the chat.", { timeout: 10_000 });
+  await expect(call.status).toHaveText("Listening");
 });
 
 test("hanging up while it connects leaves no session open", async ({ call }) => {
@@ -188,6 +214,37 @@ test("both pictures fill one box of the screen's shape, and the keyboard leaves 
   await input.click();
   await expect(input).toBeInViewport({ ratio: 1 });
   expect((await box.boundingBox()).height).toBeGreaterThan((await box.boundingBox()).width);
+});
+
+test.describe("an answer that never comes", () => {
+  test.use({ short: "stall" });
+
+  test("shows a still-working notice, logs it, and the next words are answered", async ({ call }) => {
+    await call.open();
+    await call.press("Connect");
+    await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
+    await call.anam.hears("this never answers");
+    await expect(call.frame.getByText("Still working…")).toBeVisible({ timeout: 10_000 });
+    expect(call.asked[0].cancelled).toBe(false);
+    await expect.poll(async () => (await call.lines()).some((line) => line.startsWith("turn still working"))).toBe(true);
+    await call.anam.hears("a short one");
+    await expect.poll(() => call.anam.spoken.endsWith(SHORT), { timeout: 20_000 }).toBe(true);
+    await expect(call.frame.getByText("Still working…")).toBeHidden();
+  });
+
+  test("no notice while an approval is waiting", async ({ call }) => {
+    await call.open();
+    await call.press("Connect");
+    await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
+    await call.anam.hears("this never answers");
+    await call.agentEvent("lifecycle", { phase: "waiting-approval" });
+    await call.page.waitForTimeout(2_500);
+    await expect(call.frame.getByText("Still working…")).toBeHidden();
+    expect(call.asked[0].cancelled).toBe(false);
+    await call.agentEvent("lifecycle", { phase: "approval-resolved" });
+    await call.anam.hears("a short one");
+    await expect.poll(() => call.anam.spoken.endsWith(SHORT), { timeout: 20_000 }).toBe(true);
+  });
 });
 
 test.describe("a change of session", () => {
