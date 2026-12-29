@@ -229,7 +229,10 @@ export const callMachine = machine.createMachine({
           on: {
             "anam.ready": {
               actions: [
-                ({ context }) => context.timing.changeStep("readyMs"),
+                ({ context, event }) => {
+                  context.timing.changeStep("readyMs");
+                  void context.host.sessionOpened(event.sessionId);
+                },
                 assign(({ context, event }) => ({
                   readyAt: Date.now(), sessionId: event.sessionId, sessionIds: [...context.sessionIds, event.sessionId],
                 })),
