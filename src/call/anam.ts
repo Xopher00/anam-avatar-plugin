@@ -4,7 +4,7 @@ import {
 import {
   belongsTo, markStream, newDeliveryRecord, recordConfirmed, recordRemainder, recordSent, recordSpoken,
   recordStream, recordText, streamOf, unconfirmedTail, type DeliveryRecord,
-} from "./delivery-record.js";
+} from "./delivery-record.ts";
 
 export type AnamReport =
   | { type: "anam.ready"; sessionId: string }
@@ -65,7 +65,12 @@ export class Anam {
 
   // makeClient is the test seam: Node tests drive a fake client at the SDK's
   // public surface instead of faking Anam's wire protocol in a browser.
-  constructor(private report: (event: AnamReport) => void, private makeClient: (token: string) => AnamClient = createClient) {}
+  private report: (event: AnamReport) => void;
+  private makeClient: (token: string) => AnamClient;
+  constructor(report: (event: AnamReport) => void, makeClient: (token: string) => AnamClient = createClient) {
+    this.report = report;
+    this.makeClient = makeClient;
+  }
 
   showIn(video: HTMLVideoElement) {
     this.video = video;
@@ -83,9 +88,12 @@ export class Anam {
     }
   }
 
+  private connecting: AnamClient | undefined;
+
   async start(token: string, muted: boolean) {
     const client = this.makeClient(token);
     this.client = client;
+    this.connecting = client;
     this.channelOpen = false;
     clearTimeout(this.channelTimer);
     // Interrupts and the changeover remainder ride the data channel. A session
@@ -100,9 +108,11 @@ export class Anam {
     try {
       await client.streamToVideoElement(this.video.id);
     } catch (error) {
+      if (this.connecting === client) this.connecting = undefined;
       if (this.client === client) this.client = undefined;
       throw error;
     }
+    if (this.connecting === client) this.connecting = undefined;
     if (this.client === client) return;
     // Hung up while it connected: at that moment the SDK had nothing to stop yet.
     const sessionId = client.getActiveSessionId();
@@ -121,7 +131,8 @@ export class Anam {
     this.streams.clear();
     this.pendingInterrupt = undefined;
     clearTimeout(this.resendTimer);
-    await client?.stopStreaming();
+    // Still connecting: start() stops it when it lands; the SDK has nothing yet.
+    if (client && this.connecting !== client) await client.stopStreaming();
   }
 
   mute(muted: boolean) {
