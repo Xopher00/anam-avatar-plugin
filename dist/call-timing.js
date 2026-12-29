@@ -1,11 +1,11 @@
 // Spoken words must stay out of these lines: supply keeps them for a month.
 export class CallTiming {
-    now;
-    log;
     turn;
     change;
     turns = 0;
     speechEndedAt;
+    now;
+    log;
     constructor(now, log) {
         this.now = now;
         this.log = log;
