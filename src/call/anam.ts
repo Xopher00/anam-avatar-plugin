@@ -1,4 +1,6 @@
-import { AnamEvent, ClientError, ErrorCode, MessageRole, createClient, type AnamClient, type Message, type MessageStreamEvent } from "@anam-ai/js-sdk";
+import {
+  AnamEvent, ClientError, ErrorCode, MessageRole, TalkMessageStreamState, createClient, type AnamClient, type MessageStreamEvent,
+} from "@anam-ai/js-sdk";
 
 export type AnamReport =
   | { type: "anam.ready"; sessionId: string }
@@ -7,17 +9,25 @@ export type AnamReport =
   | { type: "anam.closed"; reason: string }
   | { type: "anam.speechStarted" }
   | { type: "anam.speechEnded" }
-  | { type: "anam.heard"; id: string; text: string }
+  | { type: "anam.heard"; text: string }
   | { type: "anam.speaks" }
+  | { type: "anam.pauses" }
   | { type: "anam.interrupted" }
   | { type: "anam.spoken" }
+  | { type: "anam.undelivered" }
+  | { type: "anam.overtaken"; sessionId: string }
+  | { type: "anam.warning"; text: string }
   | { type: "anam.microphone"; microphone: Microphone };
 
 /** Neither one is set while the browser still asks the person. */
 export interface Microphone { stream?: MediaStream; refused?: string }
 
-// Anam closes a talk stream after 15 s without text, for example during a slow tool.
-const STREAM_GAP_MS = 12_000;
+type TalkStream = ReturnType<AnamClient["createTalkMessageStream"]>;
+/** All the agent says to the same words. Each of its messages has a talk stream. */
+interface Answer { text: string; spoken: number; quiet: boolean; complete: boolean; streams: TalkStream[] }
+
+const SILENCED = [TalkMessageStreamState.INTERRUPTED, TalkMessageStreamState.DELIVERY_FAILED];
+const NOTHING_SAID: Answer = { text: "", spoken: 0, quiet: true, complete: true, streams: [] };
 
 export const isConcurrencyRefusal = (error: unknown) =>
   error instanceof ClientError && error.code === ErrorCode.CLIENT_ERROR_CODE_MAX_CONCURRENT_SESSIONS_REACHED;
@@ -38,10 +48,7 @@ export function unheard(text: string, spoken: number): string {
 export class Anam {
   private client: AnamClient | undefined;
   private ready = false;
-  private stream: ReturnType<AnamClient["createTalkMessageStream"]> | undefined;
-  private lastTextAt = 0;
-  private answer = { text: "", spoken: 0, complete: false, dropped: true, streams: new Set<string>() };
-
+  private answer = { ...NOTHING_SAID };
   private video!: HTMLVideoElement;
 
   constructor(private report: (event: AnamReport) => void) {}
@@ -49,10 +56,11 @@ export class Anam {
   showIn(video: HTMLVideoElement) {
     this.video = video;
     video.addEventListener("loadedmetadata", () => void this.play());
+    // Not the SDK's VIDEO_PLAY_STARTED: that is the first frame, which a browser shows of a paused video too.
     video.addEventListener("playing", () => { if (this.client) this.report({ type: "anam.playing" }); });
   }
 
-  /** A browser may refuse a video with sound until the person taps this page. */
+  /** Without any tap on the page, for example after a reload, a browser refuses a video with sound. */
   async play() {
     try {
       await this.video.play();
@@ -72,6 +80,11 @@ export class Anam {
       if (this.client === client) this.client = undefined;
       throw error;
     }
+    if (this.client === client) return;
+    // Hung up while it connected: at that moment the SDK had nothing to stop yet.
+    const sessionId = client.getActiveSessionId();
+    await client.stopStreaming();
+    if (sessionId) this.report({ type: "anam.overtaken", sessionId });
   }
 
   /** Resolves when the old session is really closed; the SDK's CONNECTION_CLOSED comes before that. */
@@ -79,7 +92,7 @@ export class Anam {
     const { client } = this;
     this.client = undefined;
     this.ready = false;
-    this.stream = undefined;
+    if (!this.silenced) this.answer.streams = [];
     await client?.stopStreaming();
   }
 
@@ -89,49 +102,58 @@ export class Anam {
   }
 
   startAnswer() {
-    this.stream = undefined;
-    this.answer = { text: "", spoken: 0, complete: false, dropped: false, streams: new Set() };
+    this.endMessage();
+    this.answer = { ...NOTHING_SAID, complete: false, streams: [] };
   }
 
   say(piece: string) {
-    if (this.answer.dropped) return;
+    if (this.silenced) return;
     this.answer.text += piece;
-    if (this.ready) void this.speak(piece);
+    if (this.ready) this.speak(piece);
+  }
+
+  /** At the start of a tool: Anam closes a stream after 15 s without text, and a tool can take longer. */
+  endMessage() {
+    const stream = this.answer.streams.at(-1);
+    if (stream?.isActive()) void stream.endMessage();
   }
 
   completeAnswer() {
     this.answer.complete = true;
-    if (this.stream?.isActive()) void this.stream.endMessage();
-    if (this.answer.dropped || !this.answer.text.trim()) this.report({ type: "anam.spoken" });
+    this.endMessage();
+    // Anam can have said the last message before the agent reports that its work is done.
+    if (this.silenced || this.answer.quiet) this.report({ type: "anam.spoken" });
   }
 
   dropAnswer() {
-    this.answer.dropped = true;
-    if (this.ready) this.client?.interruptPersona();
+    // Only while it speaks: an interruption on its way would stop the next answer.
+    if (!this.answer.quiet && this.client?.isStreaming()) this.client.interruptPersona();
+    this.answer = { ...NOTHING_SAID, streams: [] };
   }
 
-  private async speak(piece: string) {
-    const old = this.stream;
-    const usable = old?.isActive() && Date.now() - this.lastTextAt < STREAM_GAP_MS;
-    this.lastTextAt = Date.now();
-    if (!usable) {
-      this.stream = this.client?.createTalkMessageStream();
-      if (this.stream) this.answer.streams.add(this.stream.getCorrelationId());
-      if (old?.isActive()) await old.endMessage();
+  private get silenced() {
+    return this.answer.streams.some((stream) => SILENCED.includes(stream.getState()));
+  }
+
+  private speak(text: string) {
+    this.answer.quiet = false;
+    let stream = this.answer.streams.at(-1);
+    if (!stream?.isActive()) {
+      stream = this.client!.createTalkMessageStream();
+      this.answer.streams.push(stream);
     }
-    await this.stream?.streamMessageChunk(piece, false);
+    // It rejects when Anam has just closed the stream, and the SDK reports that as an event too.
+    stream.streamMessageChunk(text, false).catch(() => {});
   }
 
   private onReady(sessionId: string) {
     this.ready = true;
     this.report({ type: "anam.ready", sessionId });
-    if (this.answer.dropped) return;
-    // The last session ended in the middle of this answer.
-    const rest = unheard(this.answer.text, this.answer.spoken);
-    this.answer = { ...this.answer, text: rest, spoken: 0 };
-    if (rest.trim()) {
-      void this.speak(rest).then(() => { if (this.answer.complete) void this.stream?.endMessage(); });
-    } else if (this.answer.complete) this.report({ type: "anam.spoken" });
+    // The last session can have ended in the middle of this answer.
+    const rest = this.silenced ? "" : unheard(this.answer.text, this.answer.spoken);
+    Object.assign(this.answer, { text: rest, spoken: 0 });
+    if (rest.trim()) this.speak(rest);
+    if (this.answer.complete) this.completeAnswer();
   }
 
   private listen(client: AnamClient) {
@@ -139,38 +161,35 @@ export class Anam {
     const mine = <A extends unknown[]>(handle: (...args: A) => void) => (...args: A) => {
       if (this.client === client) handle(...args);
     };
-    const heard = new Set<string>();
+    let words = "";
     client.addListener(AnamEvent.SESSION_READY, mine((id: string) => this.onReady(id)));
     client.addListener(AnamEvent.CONNECTION_CLOSED, mine((reason: string, details?: string) =>
       this.report({ type: "anam.closed", reason: details ? `${reason}: ${details}` : reason })));
+    client.addListener(AnamEvent.SERVER_WARNING, mine((text: string) => this.report({ type: "anam.warning", text })));
     client.addListener(AnamEvent.USER_SPEECH_STARTED, mine(() => this.report({ type: "anam.speechStarted" })));
     client.addListener(AnamEvent.USER_SPEECH_ENDED, mine(() => this.report({ type: "anam.speechEnded" })));
     client.addListener(AnamEvent.MIC_PERMISSION_DENIED, mine((refused: string) =>
       this.report({ type: "anam.microphone", microphone: { refused } })));
     client.addListener(AnamEvent.INPUT_AUDIO_STREAM_STARTED, mine((stream: MediaStream) =>
       this.report({ type: "anam.microphone", microphone: { stream } })));
-    client.addListener(AnamEvent.TALK_STREAM_INTERRUPTED, mine((stream: string) => {
-      // The report on an answer that typed words replaced comes after the new one has begun.
-      if (!this.answer.streams.has(stream)) return;
-      this.answer.dropped = true;
-      this.report({ type: "anam.interrupted" });
-    }));
+    // Both come late, when typed words may already have begun a new answer: its streams are not silenced.
+    client.addListener(AnamEvent.TALK_STREAM_INTERRUPTED, mine(() => { if (this.silenced) this.report({ type: "anam.interrupted" }); }));
+    client.addListener(AnamEvent.MESSAGE_DELIVERY_FAILED, mine(() => { if (this.silenced) this.report({ type: "anam.undelivered" }); }));
     client.addListener(AnamEvent.MESSAGE_STREAM_EVENT_RECEIVED, mine(({ role, content, endOfSpeech }: MessageStreamEvent) => {
-      if (role !== MessageRole.PERSONA) return;
+      if (role === MessageRole.USER) {
+        words += content;
+        if (!endOfSpeech) return;
+        const text = words.trim();
+        words = "";
+        if (text) this.report({ type: "anam.heard", text });
+        return;
+      }
       this.answer.spoken += visible(content);
-      if (content) this.report({ type: "anam.speaks" });
-      if (endOfSpeech && this.answer.complete) this.report({ type: "anam.spoken" });
-    }));
-    client.addListener(AnamEvent.MESSAGE_HISTORY_UPDATED, mine((messages: Message[]) => {
-      // The SDK lists each piece of what a person said under the same id.
-      const pieces = new Map<string, string>();
-      for (const { id, role, content } of messages) {
-        if (role === MessageRole.USER && !heard.has(id)) pieces.set(id, (pieces.get(id) ?? "") + content);
-      }
-      for (const [id, text] of pieces) {
-        heard.add(id);
-        if (text.trim()) this.report({ type: "anam.heard", id, text: text.trim() });
-      }
+      // A stopped answer has no streams, and its last words can still arrive.
+      if (content && this.answer.streams.length > 0 && !this.silenced) this.report({ type: "anam.speaks" });
+      if (!endOfSpeech) return;
+      this.answer.quiet = true;
+      this.report({ type: this.answer.complete ? "anam.spoken" : "anam.pauses" });
     }));
   }
 }

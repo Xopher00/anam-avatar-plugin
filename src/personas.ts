@@ -1,18 +1,9 @@
 // Persona records live in the supply's database; this translates them.
+import type { Static } from "typebox";
+import type { PersonaRecord as PersonaSchema } from "./contract.js";
 
-export interface PersonaRecord {
-  id: string;
-  label: string;
-  agentId: string;
-  voiceId?: string;
-  presetStyle?: string;
-  directorNotes?: string;
-  idleNotes?: string;
-  expressivity?: number;
-  enabled: boolean;
-  locked: boolean;
-  faceState?: string;
-}
+export type PersonaRecord = Static<typeof PersonaSchema>;
+
 /** `null` clears a value, a missing one stays as it is. */
 export interface PersonaFields {
   label: string;
