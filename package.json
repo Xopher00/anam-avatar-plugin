@@ -15,9 +15,6 @@
     "openclaw.plugin.json",
     "README.md"
   ],
-  "peerDependencies": {
-    "openclaw": ">=2026.12.15"
-  },
   "dependencies": {
     "@anam-ai/js-sdk": "^4.31.0",
     "typebox": "^1.4.10"
