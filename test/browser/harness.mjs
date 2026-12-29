@@ -1,105 +1,223 @@
-// The real panel, call page and Anam SDK in a browser, against a fake local Anam.
+// The real panel, call page and Anam SDK, against a fake local Anam, supply and OpenClaw.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createServer as createSite } from "node:http";
-import { createServer as createTls } from "node:https";
-import { connect } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { test as base, expect } from "@playwright/test";
 import { build } from "esbuild";
-import { WebSocketServer } from "ws";
+import { PEER_PAGE } from "./anam-peer.mjs";
 
+const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+const token = ["e30", Buffer.from("{}").toString("base64"), "x"].join(".");
 const SDK_STUB = `export const defineFeatureContract = (c) => c;
 export const createFeatureClient = (_contract, host) => host.client;
 export const defineControlUiPlugin = (plugin) => plugin;`;
 
-export const token = ["e30", Buffer.from("{}").toString("base64"), "x"].join(".");
+const SHORT = [["CHANGE_FROM_MS = 135_000", "CHANGE_FROM_MS = 5_000"], ["CHANGE_LATEST_MS = 170_000", "CHANGE_LATEST_MS = 7_000"], ["minTimeout: 3_000", "minTimeout: 400"]];
 
-const close = [];
-export const stopAll = () => { for (const stop of close) stop(); };
-
-export const listen = (server) => new Promise((resolve) => {
-  close.push(() => { server.closeAllConnections?.(); server.close(); });
-  server.listen(0, "127.0.0.1", () => resolve(server.address().port));
-});
-
-/** `edit` changes the source of one file, for example to shorten a wait. */
-export async function bundle(entry, format, edit) {
+async function bundle(entry, options, short) {
   const result = await build({
-    entryPoints: [entry], bundle: true, format, write: false, outdir: "out", loader: { ".css": "empty" },
+    entryPoints: [entry], bundle: true, write: false, outdir: "out", define: { "process.env.NODE_ENV": '"production"' }, ...options,
     plugins: [{
-      name: "openclaw-stub",
+      name: "test",
       setup(b) {
         b.onResolve({ filter: /^openclaw\// }, () => ({ path: "openclaw", namespace: "stub" }));
         b.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: SDK_STUB }));
-        if (edit) b.onLoad({ filter: edit.file }, ({ path }) => ({ contents: edit.change(readFileSync(path, "utf8")), loader: "ts" }));
+        if (short) b.onLoad({ filter: /machine\.ts$/ }, ({ path }) => ({ loader: "ts", contents: SHORT.reduce((text, [from, to]) => {
+          if (!text.includes(from)) throw new Error(`${from} is not in machine.ts`);
+          return text.replace(from, to);
+        }, readFileSync(path, "utf8")) }));
       },
     }],
   });
   return result.outputFiles[0].text;
 }
 
-/** `startSession` answers the SDK's request for a session with `{ status, body }`. */
-export async function startAnam(startSession, onSocket) {
-  const dir = mkdtempSync(join(tmpdir(), "anam-test-"));
-  const [key, cert] = [join(dir, "key.pem"), join(dir, "cert.pem")];
-  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=anam.test"], { stdio: "ignore" });
-  const options = { key: readFileSync(key), cert: readFileSync(cert) };
-  rmSync(dir, { recursive: true });
-  const server = createTls(options, (request, response) => {
-    // The browser asks first with OPTIONS, which must not count as a session.
-    const wanted = request.method === "POST" && request.url.includes("/engine/session");
-    const { status, body } = wanted ? startSession() : { status: 200, body: {} };
-    response.writeHead(status, {
-      "Content-Type": "application/json", "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Headers": request.headers["access-control-request-headers"] ?? "*",
-    });
-    response.end(JSON.stringify(body));
-  });
-  new WebSocketServer({ server }).on("connection", onSocket);
-  const anamPort = await listen(server);
-  return listen(anamProxy(anamPort));
-}
+// In "/#header" the page presses its own button: a press by Playwright would count as a person's tap.
+const PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><body style="margin:0"><script type="module">
+import plugin from "/panel.js";
+const view = location.hash.slice(1);
+window.lines = []; window.records = []; window.agentListeners = [];
+const personas = [
+  { id: "main", label: "Main", agentId: "main", enabled: true, locked: false },];
+const answers = {
+  personas: () => ({ personas }),
+  start_session: () => ({ sessionToken: "${token}", idleVideoUrl: "/idle.webm" }),
+  end_session: () => ({ ended: true }),
+  handover: (record) => { window.records.push(record); return { recorded: true }; },
+  log: ({ text }) => { window.lines.push(text); return { recorded: true }; },
+};
+const host = {
+  client: { on: () => () => {}, invoke: async (operation, input) => answers[operation](input) },
+  request: async () => ({}),
+  agents: { rows: [{ id: "main" }], refresh: async () => {} },
+  onEvent: (name, listener) => { if (name === "agent") window.agentListeners.push(listener); return () => {}; },
+};
+const pages = {};
+const key = { sessionKey: "agent:main:chat" };
+plugin.activate({
+  navigation: { openPage: ({ id, params }) => pages[id].mount(document.body, { host, props: params }) },
+  ui: {
+    registerNavigation() {},
+    registerPage(page) { pages[page.id] = page; if (!view) page.mount(document.body, { host, props: key }); },
+    registerPanel(panel) {
+      if (view !== "panel") return;
+      const row = document.body.appendChild(document.createElement("div"));
+      row.style.cssText = "display:flex;width:480px;height:600px";
+      panel.mount(row, { host, props: key });
+    },
+    registerAction(action) { if (view === "header") setTimeout(() => action.run({ ...key, agentId: "main" }), 500); },
+  },
+});
+</script>`;
 
-export const sessionBody = (sessionId) => ({
-  sessionId, engineHost: "connect.anam.ai", engineProtocol: "https", signallingEndpoint: "/ws",
-  clientConfig: { heartbeatIntervalSeconds: 5, maxWsReconnectionAttempts: 5, iceServers: [] },
+const servers = [];
+const listen = (server) => new Promise((resolve) => {
+  servers.push(server);
+  server.listen(0, "127.0.0.1", () => resolve(server.address().port));
 });
 
-// Sends Anam's names to the fake and refuses every other host.
-function anamProxy(anamPort) {
-  return createSite((_request, response) => { response.writeHead(502); response.end(); })
-    .on("connect", (request, socket) => {
-      socket.on("error", () => {});
-      if (!/^(api|connect)\.anam\.ai:443$/.test(request.url)) return socket.end("HTTP/1.1 502 Refused\r\n\r\n");
-      const upstream = connect(anamPort, "127.0.0.1", () => {
-        socket.write("HTTP/1.1 200 OK\r\n\r\n");
-        upstream.pipe(socket).pipe(upstream);
-      });
-      upstream.on("error", () => socket.destroy());
+/** It speaks one piece every 60 ms, and what it has not said when a session ends is lost. */
+export class FakeAnam {
+  sessions = 0;
+  refusals = 0;
+  spoken = "";
+  open = 0;
+
+  startSession() {
+    if (this.refusals > 0) {
+      this.refusals--;
+      return { status: 429, body: { error: "Concurrent session limit reached", message: "one at a time" } };
+    }
+    return { status: 200, body: {
+      sessionId: `s-${++this.sessions}`, engineHost: "connect.anam.ai", engineProtocol: "https", signallingEndpoint: "/ws",
+      clientConfig: { heartbeatIntervalSeconds: 5, maxWsReconnectionAttempts: 5, iceServers: [] },
+    } };
+  }
+
+  tell(sessionId, ...message) { return this.peer.evaluate((m) => window.tell(...m), [sessionId, ...message]); }
+
+  async hears(text) {
+    const session = `s-${this.sessions}`, id = crypto.randomUUID();
+    await this.tell(session, "userSpeechStarted", {});
+    await this.tell(session, "userSpeechEnded", {});
+    await pause(100);
+    await this.tell(session, "speechText", { message_id: id, content_index: 0, content: text, role: "user", end_of_speech: true, interrupted: false });
+  }
+
+  /** Takes the place of every host but this machine, so no test can reach the real Anam. */
+  async replace(context) {
+    await context.route((url) => url.hostname !== "127.0.0.1", async (route) => {
+      const url = new URL(route.request().url());
+      if (!url.hostname.endsWith(".anam.ai")) return route.abort();
+      const { status, body } = url.pathname.endsWith("/engine/session") ? this.startSession() : { status: 200, body: {} };
+      return route.fulfill({ status, json: body, headers: { "Access-Control-Allow-Origin": "*" } });
     });
+    await context.routeWebSocket(/^wss:\/\/connect\.anam\.ai\//, (socket) => this.serve(socket));
+  }
+
+  serve(socket) {
+    const sessionId = new URL(socket.url()).searchParams.get("session_id");
+    const send = (actionType, payload) => socket.send(JSON.stringify({ actionType, sessionId, payload }));
+    const waiting = [];
+    let message = 0;
+    this.open++;
+    const mouth = setInterval(() => {
+      const next = waiting.shift();
+      if (!next) return;
+      this.spoken += next.content;
+      void this.tell(sessionId, "speechText", { message_id: `p${sessionId}-${message}`, content_index: 0, content: next.content, role: "persona", end_of_speech: next.endOfSpeech, interrupted: false }).catch(() => {});
+    }, 60);
+    socket.onClose(() => { clearInterval(mouth); this.open--; });
+    socket.onMessage(async (raw) => {
+      const { actionType, payload } = JSON.parse(raw);
+      if (actionType === "offer") {
+        send("answer", await this.peer.evaluate(([id, offer]) => window.answer(id, offer), [sessionId, payload.connectionDescription]));
+        send("sessionready", {});
+      } else if (actionType === "talkstream") {
+        if (payload.startOfSpeech) message++;
+        waiting.push(payload);
+      }
+    });
+    this.shutUp = () => { waiting.length = 0; };
+  }
 }
 
-function callPageCsp() {
-  const source = readFileSync("src/index.ts", "utf8").match(/const CALL_CSP = \[([\s\S]*?)\]\.join/)[1];
-  return [...source.matchAll(/^\s*"(.*)",$/gm)].map((line) => line[1]).join("; ");
+// A server and not a Playwright route, because a route cannot answer piece by piece.
+async function chatEndpoint(request, response, asked) {
+  let body = "";
+  for await (const part of request) body += part;
+  const { messages, model } = JSON.parse(body);
+  const words = messages.at(-1).content;
+  const turn = { words, model, sessionKey: request.headers["x-openclaw-session-key"], cancelled: false };
+  asked.push(turn);
+  response.writeHead(200, { "Content-Type": "text/event-stream" });
+  response.on("close", () => { if (!response.writableEnded) turn.cancelled = true; });
+  const send = (content) => response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content } }] })}\n\n`);
+  if (/slow tool/.test(words)) await pause(2_500);
+  for (let i = 0; i < (/long/.test(words) ? 110 : 8); i++) {
+    if (turn.cancelled) return;
+    send(`${/long/.test(words) ? "long" : "short"}${i} `);
+    await pause(20);
+  }
+  response.end("data: [DONE]\n\n");
 }
 
-/** `files` maps more paths to `[type, body]`. */
-export function panelSite({ page, panel, callPage, files = {} }) {
-  const all = {
-    "/": ["text/html", page],
-    "/panel.js": ["text/javascript", panel],
-    "/panel.css": ["text/css", readFileSync("src/control-ui.css")],
-    "/bundle.js": ["text/javascript", callPage],
-    "/plugins/anam-avatar/call": ["text/html", '<!doctype html><meta charset="utf-8"><body><script src="/bundle.js"></script>'],
-    ...files,
-  };
-  return listen(createSite((request, response) => {
+function site(files, asked) {
+  const source = readFileSync("src/index.ts", "utf8");
+  const callHtml = source.match(/const CALL_HTML = `([\s\S]*?)`;/)[1].replaceAll("${VERSION}", "test");
+  const csp = [...source.match(/const CALL_CSP = \[([\s\S]*?)\]\.join/)[1].matchAll(/^\s*"(.*)",$/gm)].map((line) => line[1]).join("; ");
+  Object.assign(files, { "/": ["text/html", PAGE], "/peer": ["text/html", PEER_PAGE], "/plugins/anam-avatar/call": ["text/html", callHtml] });
+  return createSite((request, response) => {
     const path = request.url.split("?")[0];
-    if (!all[path]) { response.writeHead(404); return response.end(); }
-    const [type, body] = all[path];
-    response.writeHead(200, { "Content-Type": type, ...(path.endsWith("/call") ? { "Content-Security-Policy": callPageCsp() } : {}) });
-    response.end(body);
-  }));
+    if (path === "/v1/chat/completions") return chatEndpoint(request, response, asked);
+    if (!files[path]) { response.writeHead(404); return response.end(); }
+    const [type, content] = files[path];
+    response.writeHead(200, { "Content-Type": type, ...(path.endsWith("/call") ? { "Content-Security-Policy": csp } : {}) });
+    response.end(content);
+  });
 }
+
+export const test = base.extend({
+  short: [false, { option: true }],
+  built: [async ({}, use) => {
+    const page = { format: "iife", tsconfig: "src/call/tsconfig.json" };
+    const css = execFileSync("node_modules/.bin/tailwindcss", ["-i", "src/call/styles.css"], { stdio: ["ignore", "pipe", "ignore"] });
+    const [panel, normal, short] = await Promise.all([bundle("src/control-ui.ts", { format: "esm" }), bundle("src/call/main.tsx", page), bundle("src/call/main.tsx", page, true)]);
+    await use({ panel, css, normal, short });
+    for (const server of servers) { server.closeAllConnections?.(); server.close(); }
+  }, { scope: "worker" }],
+  call: async ({ browser, viewport, hasTouch, isMobile, userAgent, built, short }, use) => {
+    const anam = new FakeAnam(), asked = [], files = {
+      "/panel.js": ["text/javascript", built.panel],
+      "/plugins/anam-avatar/call/main.js": ["text/javascript", short ? built.short : built.normal],
+      "/plugins/anam-avatar/call/main.css": ["text/css", built.css],
+    };
+    const port = await listen(site(files, asked));
+    const context = await browser.newContext({ viewport, hasTouch, isMobile, userAgent });
+    await anam.replace(context);
+    anam.peer = await context.newPage();
+    await anam.peer.goto(`http://127.0.0.1:${port}/peer`);
+    files["/idle.webm"] = ["video/webm", Buffer.from(await anam.peer.evaluate(() => window.recordLoop()))];
+    const page = await context.newPage();
+    const frame = page.frameLocator("iframe");
+    await use({
+      page, frame, anam, asked,
+      open: (view = "") => page.goto(`http://127.0.0.1:${port}/#${view}`),
+      press: (name) => frame.getByRole("button", { name }).click(),
+      status: frame.getByTestId("status"),
+      /** Whether the live picture moves with its sound on, not what a label says. */
+      async plays() {
+        const look = () => frame.locator("#anam-live").evaluate((v) => ({ time: v.currentTime, paused: v.paused, muted: v.muted, width: v.videoWidth }));
+        const before = await look();
+        await pause(700);
+        const after = await look();
+        return !after.paused && !after.muted && after.width > 0 && after.time > before.time;
+      },
+      agentEvent: (stream, data) => page.evaluate(([stream, data]) => { for (const l of window.agentListeners) l({ sessionKey: "agent:main:chat", stream, data }); }, [stream, data]),
+      lines: () => page.evaluate(() => window.lines),
+      records: () => page.evaluate(() => window.records),
+    });
+    await context.close();
+  },
+});
+export { expect };

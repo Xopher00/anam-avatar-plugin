@@ -1,5 +1,32 @@
 // Persona records live in the supply's database; this translates them.
-import type { PersonaFields, PersonaRecord } from "./persona-ui.js";
+
+export interface PersonaRecord {
+  id: string;
+  label: string;
+  agentId: string;
+  voiceId?: string;
+  presetStyle?: string;
+  directorNotes?: string;
+  idleNotes?: string;
+  expressivity?: number;
+  enabled: boolean;
+  locked: boolean;
+  faceState?: string;
+}
+/** `null` clears a value, a missing one stays as it is. */
+export interface PersonaFields {
+  label: string;
+  agentId: string;
+  voiceId: string | null;
+  presetStyle: string | null;
+  directorNotes: string | null;
+  idleNotes: string | null;
+  expressivity: number | null;
+  enabled: boolean;
+  locked: boolean;
+  faceImageBase64?: string;
+  faceImageType?: string;
+}
 
 export const SAVE_PERSONA = "anam-avatar.savePersona";
 export interface SavePersona { id: string; create: boolean; fields: PersonaFields }

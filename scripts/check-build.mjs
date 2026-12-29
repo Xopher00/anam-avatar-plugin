@@ -9,7 +9,8 @@ if (!manifest.configSchema?.properties?.supplyUrl) {
 
 const required = [
   "dist/index.js",
-  "dist/call-frame.js",
+  "dist/call/main.js",
+  "dist/call/main.css",
   manifest.controlUi?.entry,
   ...(manifest.controlUi?.styles ?? []),
 ].filter(Boolean);
