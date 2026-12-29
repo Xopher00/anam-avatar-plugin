@@ -146,11 +146,11 @@ test("a resent answer is spoken when the engine confirms again", async ({ call }
   await call.open();
   await call.press("Connect");
   await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
-  call.anam.deliveryFails = true;
+  // Only the first stream goes unconfirmed; the resend is confirmed and spoken.
+  // Toggling deliveryFails back on a timer would ack the original chunk before
+  // the SDK's failure timeout, so no failure and no resend would ever fire.
+  call.anam.deliveryFails = "once";
   await call.anam.hears("a short one");
-  // Back before the failure is reported, so the resend lands.
-  await call.page.waitForTimeout(1_000);
-  call.anam.deliveryFails = false;
   await expect.poll(() => call.anam.spoken, { timeout: 20_000 }).toBe(SHORT);
   await expect(call.status).toHaveText("Listening");
   await expect(call.frame.getByRole("alert")).toBeHidden();
