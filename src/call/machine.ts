@@ -12,6 +12,9 @@ import { Anam, isConcurrencyRefusal, type AnamReport, type Microphone } from "./
 const CHANGE_FROM_MS = 135_000;
 const CHANGE_LATEST_MS = 170_000;
 const TOKEN_AHEAD_MS = 30_000;
+// Provisional: no text for this long shows a notice only. Nothing is cancelled;
+// a hard limit waits for timing logs from real calls.
+const STALL_NOTICE_MS = 20_000;
 const IDLE_MS = 300_000;
 const NO_PICTURE_MS = 45_000;
 const END_AT_SUPPLY_MS = 5_000;
@@ -172,11 +175,18 @@ const machine = setup({
     ofThisChat: ({ context, event }) => event.type === "agent" && event.event.sessionKey === context.sessionKey,
     toolStarts: ({ event }) => event.type === "agent" && event.event.stream === "item" && !!event.event.data?.name && event.event.data.phase !== "end",
     nobodySpeaks: and([stateIn({ call: { turn: "listening" } }), ({ context }) => !context.hearing]),
+    // No notice while Kris decides an approval, while a session change is under
+    // way, or once any answer text has arrived.
+    stallNoticeDue: and([
+      stateIn({ call: { session: "live" } }),
+      ({ context }) => !context.approval && context.reply === "" && context.notice !== "Still working…",
+    ]),
   },
   delays: {
     untilToken: ({ context }) => Math.max(0, context.readyAt + CHANGE_FROM_MS - TOKEN_AHEAD_MS - Date.now()),
     untilChange: ({ context }) => Math.max(0, context.readyAt + CHANGE_FROM_MS - Date.now()),
     untilLatest: ({ context }) => Math.max(0, context.readyAt + CHANGE_LATEST_MS - Date.now()),
+    stallNotice: STALL_NOTICE_MS,
     idle: IDLE_MS,
     noPicture: NO_PICTURE_MS,
   },
@@ -316,17 +326,33 @@ export const callMachine = machine.createMachine({
               target: ".listening",
               actions: ["endReply", assign({ notice: ({ event }) => `No answer: ${event.message}`, tool: undefined, approval: false })],
             },
-            "answer.text": { actions: ["say", assign({ reply: ({ context, event }) => context.reply + event.piece }), "showReply"] },
+            "answer.text": { actions: ["say", assign(({ context, event }) => ({
+              reply: context.reply + event.piece,
+              ...(context.notice === "Still working…" ? { notice: "" } : {}),
+            })), "showReply"] },
             "answer.done": { actions: ["endReply", assign({ tool: undefined, approval: false }), ({ context }) => context.anam.completeAnswer()] },
           },
           states: {
             listening: { on: { "anam.speaks": "speaking" } },
             thinking: {
+              after: {
+                // Blocked by approval or a session change: wait again rather than
+                // firing late the moment either clears.
+                stallNotice: [
+                  { guard: "stallNoticeDue", actions: [
+                    assign({ notice: "Still working…" }),
+                    ({ context }) => void context.host.log(`turn still working: no text after ${STALL_NOTICE_MS}ms`),
+                  ] },
+                  { target: "thinking", reenter: true },
+                ],
+              },
               on: {
                 "anam.speaks": { target: "speaking", actions: ({ context }) => context.timing.personaSpeaks() },
                 "anam.spoken": "listening",
                 agent: {
                   guard: "ofThisChat",
+                  // A sign of life restarts the notice wait.
+                  target: "thinking", reenter: true,
                   actions: assign(({ event }) => {
                     const { stream, data } = event.event;
                     if (stream === "lifecycle" && data?.phase === "waiting-approval") return { approval: true };
