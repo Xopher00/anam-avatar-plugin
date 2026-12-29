@@ -60,6 +60,14 @@ What the lines hold: `turn {…}` counts in ms from the end of speech, `session 
 - First audio is not measured. The SDK has no event for it, and listening to the sound itself needs an `AudioContext`, which can change how a phone plays the call. `firstSpokenMs` is the first text Anam reports as spoken.
 - `oldClosedMs` is the end of the SDK's `stopStreaming()`. On a stop, the SDK sends `CONNECTION_CLOSED` before it closes anything, so step 4 must not wait for that event.
 
+## Steps 2 to 6 as built (0.6.0)
+
+On 2026-12-29 the owner chose to rebuild the call screen on maintained libraries instead of repairing it. Where the steps below say otherwise, this holds:
+
+- One state machine (XState) in the call page owns the call, not the panel. The tap that starts the call then lands in the page that plays the video, so the browser lets it play with sound.
+- Words go to OpenClaw's `/v1/chat/completions` with the chat's session key. Closing the request cancels the agent. Tool progress still comes as `agent` events.
+- The next Anam session waits for supply to end the old one, 5 seconds at most. Supply's code says why: the browser's stop tells Anam nothing.
+
 ## Step 2 — Repair the chat link
 
 Point: end the silence during tools and make a run cancellable. The agent turn stays where it is, an ordinary `chat.send` in the chat's own session.
