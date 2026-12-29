@@ -3,12 +3,15 @@ import { expect, test } from "./harness.mjs";
 const LONG = Array.from({ length: 110 }, (_, i) => `long${i}`);
 const SHORT = Array.from({ length: 8 }, (_, i) => `short${i} `).join("");
 
-test("one tap on Start call shows the moving, speaking avatar", async ({ call }) => {
+test("a persona moves before the call, and one tap on Start call shows the moving, speaking avatar", async ({ call }) => {
   await call.open();
+  const preview = call.frame.getByTestId("idle");
+  await expect(preview).toBeVisible();
+  await expect.poll(() => preview.evaluate((v) => v.currentTime)).toBeGreaterThan(0);
   await call.press("Start call");
   await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
   expect(await call.plays()).toBe(true);
-  await expect(call.frame.getByTestId("idle")).toBeHidden();
+  await expect(preview).toBeHidden();
 });
 
 // The owner's phone showed "Live" over the idle loop for a whole call: the browser had refused
