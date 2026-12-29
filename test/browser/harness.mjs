@@ -103,6 +103,7 @@ export class FakeAnam {
   spoken = "";
   open = 0;
   // The engine stops answering heartbeats, so talk chunks go unconfirmed and their stream fails.
+  // "once" fails only the first talk stream; a resend on a fresh stream is confirmed and spoken.
   deliveryFails = false;
 
   startSession() {
@@ -160,12 +161,15 @@ export class FakeAnam {
     const send = (actionType, payload) => socket.send(JSON.stringify({ actionType, sessionId, payload }));
     const waiting = [];
     let message = 0;
+    // With deliveryFails "once", only this stream goes unconfirmed; the next confirms again.
+    let failedStream;
+    let confirming = false;
     this.open++;
     const mouth = setInterval(() => {
       const next = waiting.shift();
       if (!next) return;
       // An engine that never confirms receipt does not speak the chunk either.
-      if (this.deliveryFails) return;
+      if (this.deliveryFails === true || (this.deliveryFails === "once" && next.correlationId === failedStream)) return;
       this.spoken += next.content;
       void this.tell(sessionId, "speechText", { message_id: `p${sessionId}-${message}`, content_index: 0, content: next.content, role: "persona", end_of_speech: next.endOfSpeech, interrupted: false, correlationId: next.correlationId }).catch(() => {});
     }, 60);
@@ -176,8 +180,12 @@ export class FakeAnam {
         send("answer", await this.peer.evaluate(([id, offer]) => window.answer(id, offer), [sessionId, payload.connectionDescription]));
         send("sessionready", { sendsHeartbeatAcks: true });
       } else if (actionType === "heartbeat") {
-        if (!this.deliveryFails) send("heartbeat", { seq: payload.seq });
+        if (this.deliveryFails !== true && (this.deliveryFails !== "once" || confirming)) send("heartbeat", { seq: payload.seq });
       } else if (actionType === "talkstream") {
+        if (this.deliveryFails === "once") {
+          if (!failedStream) failedStream = payload.correlationId;
+          else if (payload.correlationId !== failedStream) confirming = true;
+        }
         if (payload.startOfSpeech) message++;
         waiting.push(payload);
       }
