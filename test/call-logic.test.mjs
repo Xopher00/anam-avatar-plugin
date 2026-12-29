@@ -88,7 +88,7 @@ test("a client whose start was overtaken is stopped and says nothing", async () 
   await starting;
   assert.deepEqual(log.slice(before), ["client1:stop"]);
   clients[0].emit("SESSION_READY", "s1");
-  assert.deepEqual(posted, []);
+  assert.deepEqual(posted, [{ type: "anam:old-closed" }]);
 });
 
 test("a muted call is muted before it streams", async () => {

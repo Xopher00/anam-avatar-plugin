@@ -68,8 +68,26 @@ function coverSession() {
   playLoop();
 }
 
+// What covered the gap, measured: a loop that is shown but does not advance is a frozen picture.
+let gap = { from: 0, loopAt: 0, loopReady: 0, loopMovingMs: undefined as number | undefined };
+const startGap = () => {
+  gap = { from: Date.now(), loopAt: idleLoop.currentTime, loopReady: idleLoop.readyState, loopMovingMs: undefined };
+};
+idleLoop.addEventListener("emptied", () => { gap.loopAt = 0; });
+idleLoop.addEventListener("timeupdate", () => {
+  if (!sessionOnScreen && idleLoop.currentTime !== gap.loopAt) gap.loopMovingMs ??= Date.now() - gap.from;
+});
+function reportPicture() {
+  const { loopMovingMs, loopReady } = gap;
+  const frozen = lastPicture.style.opacity === "1" ? "frozen frame" : "none";
+  // Not loopMovingMs: timeupdate comes up to 250 ms late, so a short gap can miss it.
+  const cover = idleLoop.currentTime === gap.loopAt ? frozen : "moving loop";
+  window.parent.postMessage({ type: "anam:picture", cover, loopMovingMs, loopReady }, parentOrigin);
+}
+
 idleLoop.addEventListener("loadeddata", playLoop);
 video.addEventListener("playing", () => {
+  if (!sessionOnScreen && parentOrigin) reportPicture();
   sessionOnScreen = true;
   lastPicture.style.opacity = "0";
   idleLoop.style.opacity = "0";
@@ -101,6 +119,7 @@ window.addEventListener("message", (event) => {
     parentOrigin = event.origin;
     errorNote.textContent = "";
   }
+  if (command.type === "anam:stop") startGap();
   if (command.type === "anam:start" || command.type === "anam:stop") coverSession();
   frame.handle(command).catch((error) => log(`${command.type} failed: ${String(error)}`));
 });
