@@ -63,7 +63,9 @@ export class Anam {
   private reported = new Set<string>();
   private video!: HTMLVideoElement;
 
-  constructor(private report: (event: AnamReport) => void) {}
+  // makeClient is the test seam: Node tests drive a fake client at the SDK's
+  // public surface instead of faking Anam's wire protocol in a browser.
+  constructor(private report: (event: AnamReport) => void, private makeClient: (token: string) => AnamClient = createClient) {}
 
   showIn(video: HTMLVideoElement) {
     this.video = video;
@@ -82,7 +84,7 @@ export class Anam {
   }
 
   async start(token: string, muted: boolean) {
-    const client = createClient(token);
+    const client = this.makeClient(token);
     this.client = client;
     this.channelOpen = false;
     clearTimeout(this.channelTimer);

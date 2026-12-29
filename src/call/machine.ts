@@ -84,7 +84,7 @@ const usable = (held: Held | undefined, personaId: string, orientation: Orientat
   held?.personaId === personaId && held.orientation === orientation && Date.now() - held.at < TOKEN_MAX_AGE_MS;
 
 const machine = setup({
-  types: { context: {} as Context, events: {} as CallEvent, emitted: {} as Transcript, input: {} as Input & { report: (event: CallEvent) => void } },
+  types: { context: {} as Context, events: {} as CallEvent, emitted: {} as Transcript, input: {} as Input & { report: (event: CallEvent) => void; anam?: Anam; agent?: Agent } },
   actors: {
     open: fromPromise(async ({ input, signal }: { input: Context; signal: AbortSignal }) => {
       const { host, anam, timing, muted } = input;
@@ -198,8 +198,8 @@ export const callMachine = machine.createMachine({
     orientation: input.orientation,
     shape: input.orientation(),
     microphone: {}, hearing: false,
-    anam: new Anam(input.report),
-    agent: new Agent(),
+    anam: input.anam ?? new Anam(input.report),
+    agent: input.agent ?? new Agent(),
     timing: new CallTiming(Date.now, (text) => void input.host.log(text)),
     sessionKey: "", reply: "", muted: false, approval: false,
     startedAt: 0, readyAt: 0, sessionId: "", sessionIds: [], changeReason: "", notice: "",

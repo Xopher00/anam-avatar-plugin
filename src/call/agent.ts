@@ -10,9 +10,11 @@ export interface TurnListener {
 
 // Cloudflare Access and OpenClaw read the login from the request; there is no key to give.
 // No retries: the agent would get the same words twice.
-const openai = new OpenAI({
+// Made on first use, so importing this file outside a browser does not touch location.
+let openai: OpenAI | undefined;
+const client = () => (openai ??= new OpenAI({
   baseURL: `${location.origin}/v1`, apiKey: "none", dangerouslyAllowBrowser: true, maxRetries: 0,
-});
+}));
 
 /** One answer at a time. New words cancel the running one, and OpenClaw then stops the agent. */
 export class Agent {
@@ -25,7 +27,7 @@ export class Agent {
     void this.queue.add(async () => {
       if (signal.aborted) return;
       try {
-        const answer = await openai.chat.completions.create(
+        const answer = await client().chat.completions.create(
           { model: `openclaw/${to.agentId}`, stream: true, messages: [{ role: "user", content: words }] },
           { signal, headers: { "x-openclaw-session-key": to.sessionKey } },
         );
