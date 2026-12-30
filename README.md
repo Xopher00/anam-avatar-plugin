@@ -101,8 +101,19 @@ The video is optional. A refusal is `{"error": {"message": "…"}}`, and the
 call screen shows the message. If `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` are set,
 they are sent as Cloudflare Access headers.
 
+## The face cache
+
+Every mint also caches the idle video at `face-cache/<persona>.<orientation>.mp4`
+beside the plugin, and the call page serves it back at
+`/plugins/anam-avatar/call/face/<persona>.mp4`. The persona screen plays the
+cached file, so looking at a face mints nothing; the token is asked for only
+when a call starts. The cache is fresh on every call by definition, and a face
+no one has called yet shows nothing until the first call fills it.
+
 ## Known limits
 
+- A persona that has never been called shows no moving picture until the first call
+  caches its idle video (the chat list still shows the persona's still face).
 - A change of session in the middle of an answer can repeat a few words.
 - When Anam stops for a noise, the rest of that message is only in the
   chat. The agent's next message is spoken.
@@ -117,7 +128,8 @@ Firefox; run `npx playwright install chromium firefox` once before them. When al
 package to the branch `release`. OpenClaw installs and updates from that branch:
 `openclaw plugins install git:github.com/Xopher00/anam-avatar-plugin@release`.
 
-Each release needs a new version, in `package.json` and `src/version.ts`.
+Each release needs a higher version, in `package.json`, `src/version.ts`
+and `openclaw.plugin.json`.
 The version is part of the call page's address, so a browser cannot
 combine a new panel with an old call page.
 
