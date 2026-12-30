@@ -109,21 +109,32 @@ const machine = setup({
     }),
   },
   actions: {
-    /** The one place that asks supply: for the persona just chosen, or for a start without a usable token. */
+    newChoice: assign({
+      // Browsing personas costs no token: the cached idle video plays instead.
+      persona: ({ context, event }) => (event.type === "choose" ? { ...context.persona!, ...event.persona } : context.persona),
+      idleVideoUrl: undefined,
+      faceState: undefined,
+    }),
+    /**
+     * The one place that asks supply — and only when a call is about to start.
+     * A persona chosen without calling shows the cached idle video; no token is
+     * minted for looking.
+     */
     hold: assign(({ context, event, self }) => {
       const { host } = context, orientation = context.orientation();
-      const chosen = event.type === "choose" ? event.persona : undefined;
-      const personaId = (chosen ?? context.persona!).id;
-      if (!chosen && usable(context.held, personaId, orientation)) return {};
-      const held: Held = { personaId, orientation, at: Date.now(), token: host.startSession({ persona: personaId, orientation }) };
-      held.token.then(
-        (token) => self.send({ type: "token", held, token }),
-        (error) => {
-          void host.log(`no session token: ${messageOf(error)}`);
-          self.send({ type: "token", held });
-        },
-      );
-      return { held, shape: orientation, ...(chosen ? { idleVideoUrl: undefined, faceState: undefined } : {}) };
+      const personaId = context.persona!.id;
+      if (!usable(context.held, personaId, orientation)) {
+        const held: Held = { personaId, orientation, at: Date.now(), token: host.startSession({ persona: personaId, orientation }) };
+        held.token.then(
+          (token) => self.send({ type: "token", held, token }),
+          (error) => {
+            void host.log(`no session token: ${messageOf(error)}`);
+            self.send({ type: "token", held });
+          },
+        );
+        return { held, shape: orientation };
+      }
+      return {};
     }),
     ask: ({ context, self, event }) => {
       if (event.type !== "anam.heard" && event.type !== "type") return;
@@ -231,7 +242,8 @@ export const callMachine = machine.createMachine({
   states: {
     idle: {
       on: {
-        choose: { actions: "hold" },
+        // Browsing personas costs no token: the cached idle video plays instead.
+        choose: { actions: "newChoice" },
         start: {
           target: "call",
           actions: assign(({ event }) => ({

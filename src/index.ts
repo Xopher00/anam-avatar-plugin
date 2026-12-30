@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -113,6 +113,53 @@ function refusalText(status: number, text: string): string {
   return typeof message === "string" && message ? message : `supply ${status}: ${text.slice(0, 300)}`;
 }
 
+// The idle video of the last mint, cached per persona and orientation. Fresh on every
+// call, because the mint that made it is the same one the call uses; between calls the
+// persona screen plays the file instead of minting a token just to look at a face.
+const FACE_CACHE_DIR = join(dirname(fileURLToPath(import.meta.url)), "face-cache");
+const faceCache: Map<string, string> = new Map();
+
+function cachePath(personaId: string, orientation: string): string {
+  return join(FACE_CACHE_DIR, `${encodeURIComponent(personaId)}.${orientation}.mp4`);
+}
+
+/** Download one signed asset URL and leave the bytes on disk; a failure leaves the old file alone. */
+async function cacheIdleVideo(personaId: string, orientation: string, url: string): Promise<void> {
+  try {
+    mkdirSync(FACE_CACHE_DIR, { recursive: true });
+    const answer = await fetchVideo(url);
+    if (!answer || answer.status !== 200 || !answer.stream) return;
+    const target = cachePath(personaId, orientation);
+    const write = createWriteStream(`${target}.part`);
+    await new Promise<void>((resolve, reject) => {
+      answer.stream.pipe(write);
+      write.on("finish", resolve);
+      write.on("error", reject);
+    });
+    faceCache.set(`${personaId}.${orientation}`, target);
+  } catch (error) {
+    console.warn(`anam-avatar: idle video not cached: ${String(error)}`);
+  }
+}
+
+/** The asset host is Anam's to choose; their links are https. */
+async function fetchVideo(url: string): Promise<{ status: number; stream: NodeJS.ReadableStream } | undefined> {
+  const parsed = new URL(url);
+  if (parsed.protocol !== "https:") return undefined;
+  return new Promise((resolve, reject) => {
+    const req = httpsRequest(parsed, { method: "GET" }, (up) => {
+      if ((up.statusCode ?? 500) !== 200) {
+        up.resume();
+        resolve({ status: up.statusCode ?? 500, stream: undefined as never });
+        return;
+      }
+      resolve({ status: 200, stream: up });
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
 const CALL_FILES: Record<string, string> = { "main.js": "text/javascript; charset=utf-8", "main.css": "text/css; charset=utf-8" };
 
 function registerCallPage(api: OpenClawPluginApi) {
@@ -135,6 +182,18 @@ function registerCallPage(api: OpenClawPluginApi) {
           "Permissions-Policy": "microphone=(self), autoplay=(self)",
         });
         res.end(CALL_HTML);
+      } else if (pathname.startsWith("/plugins/anam-avatar/call/face/")) {
+        // A cached idle video, named `<persona>.<orientation>.mp4`; the persona screen
+        // plays it so that looking at a face mints nothing.
+        const name = pathname.slice("/plugins/anam-avatar/call/face/".length);
+        const file = faceCache.get(name);
+        if (!file || !existsSync(file)) {
+          res.writeHead(404);
+          res.end();
+        } else {
+          res.writeHead(200, { "Content-Type": "video/mp4", "Cache-Control": "no-store" });
+          res.end(readFileSync(file));
+        }
       } else {
         res.writeHead(404);
         res.end();
@@ -200,6 +259,9 @@ const plugin = defineFeaturePlugin({
         const answer = await askSupply("POST", "/session", input);
         const { sessionToken, idleVideoUrl, faceState } = answer as
           { sessionToken: string; idleVideoUrl?: string | null; faceState?: string };
+        // Cache while the mint is fresh: the call plays the live URL, later views of
+        // the same persona play the file until the next mint replaces it.
+        if (idleVideoUrl) void cacheIdleVideo(input.persona, input.orientation, idleVideoUrl);
         return { sessionToken, ...(idleVideoUrl ? { idleVideoUrl } : {}), ...(faceState ? { faceState } : {}) };
       },
       async end_session({ sessionId }: { sessionId: string }) {
