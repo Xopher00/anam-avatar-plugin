@@ -208,7 +208,9 @@ function site(files, asked, anam) {
     // persona screen can ask for the file without minting anything.
     if (path === "/plugins/anam-avatar/call/face/main.mp4") {
       if (!anam.sessions) { response.writeHead(404); return response.end(); }
-      return response.end(files["/idle.webm"]?.[1]);
+      const [type, content] = files["/idle.webm"];
+      response.writeHead(200, { "Content-Type": type });
+      return response.end(content);
     }
     if (path === "/v1/chat/completions") return chatEndpoint(request, response, asked);
     if (path === "/supply-ends") {
