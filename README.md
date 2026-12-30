@@ -117,7 +117,8 @@ Firefox; run `npx playwright install chromium firefox` once before them. When al
 package to the branch `release`. OpenClaw installs and updates from that branch:
 `openclaw plugins install git:github.com/Xopher00/anam-avatar-plugin@release`.
 
-Each release needs a new version, in `package.json` and `src/version.ts`.
+Each release needs a higher version, in `package.json`, `src/version.ts`
+and `openclaw.plugin.json`.
 The version is part of the call page's address, so a browser cannot
 combine a new panel with an old call page.
 
