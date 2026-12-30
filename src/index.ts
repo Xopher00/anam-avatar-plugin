@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { getToolPluginMetadata } from "openclaw/plugin-sdk/tool-plugin";
@@ -113,27 +114,32 @@ function refusalText(status: number, text: string): string {
   return typeof message === "string" && message ? message : `supply ${status}: ${text.slice(0, 300)}`;
 }
 
-// The idle video of the last mint, cached per persona. Fresh on every call, because
+// The idle video of the last mint, cached per persona under the gateway's state
+// directory — not beside the plugin: a plugin update can run the code from a
+// prepared copy, and the cache must survive that. Fresh on every call, because
 // the mint that made it is the same one the call uses; between calls the persona
 // screen plays the file instead of minting a token just to look at a face.
-const FACE_CACHE_DIR = join(dirname(fileURLToPath(import.meta.url)), "face-cache");
-const faceCache: Map<string, string> = new Map();
+const FACE_CACHE_DIR = join(resolveStateDir(process.env), "anam-avatar", "face-cache");
 
 /** Download one signed asset URL and leave the bytes on disk; a failure leaves the old file alone. */
 async function cacheIdleVideo(personaId: string, url: string): Promise<void> {
+  const target = join(FACE_CACHE_DIR, `${encodeURIComponent(personaId)}.mp4`);
+  const partial = `${target}.part`;
   try {
     mkdirSync(FACE_CACHE_DIR, { recursive: true });
     const answer = await fetchVideo(url);
     if (!answer || answer.status !== 200 || !answer.stream) return;
-    const target = join(FACE_CACHE_DIR, `${encodeURIComponent(personaId)}.mp4`);
-    const write = createWriteStream(`${target}.part`);
+    const write = createWriteStream(partial);
     await new Promise<void>((resolve, reject) => {
-      answer.stream.pipe(write);
-      write.on("finish", resolve);
+      const timer = setTimeout(() => reject(new Error("the download did not finish in 30 s")), 30_000);
+      answer.stream.on("error", reject);
       write.on("error", reject);
+      write.on("finish", () => { clearTimeout(timer); resolve(); });
+      answer.stream.pipe(write);
     });
-    faceCache.set(personaId, target);
+    renameSync(partial, target);
   } catch (error) {
+    rmSync(partial, { force: true });
     console.warn(`anam-avatar: idle video not cached: ${String(error)}`);
   }
 }
@@ -143,7 +149,7 @@ async function fetchVideo(url: string): Promise<{ status: number; stream: NodeJS
   const parsed = new URL(url);
   if (parsed.protocol !== "https:") return undefined;
   return new Promise((resolve, reject) => {
-    const req = httpsRequest(parsed, { method: "GET" }, (up) => {
+    const req = httpsRequest(parsed, { method: "GET", timeout: 20_000 }, (up) => {
       if ((up.statusCode ?? 500) !== 200) {
         up.resume();
         resolve({ status: up.statusCode ?? 500, stream: undefined as never });
@@ -151,6 +157,7 @@ async function fetchVideo(url: string): Promise<{ status: number; stream: NodeJS
       }
       resolve({ status: 200, stream: up });
     });
+    req.on("timeout", () => req.destroy(new Error("the asset host did not answer in 20 s")));
     req.on("error", reject);
     req.end();
   });
@@ -179,10 +186,12 @@ function registerCallPage(api: OpenClawPluginApi) {
         });
         res.end(CALL_HTML);
       } else if (pathname.startsWith("/plugins/anam-avatar/call/face/")) {
-        // A cached idle video, named `<persona>.<orientation>.mp4`; the persona screen
-        // plays it so that looking at a face mints nothing.
+        // A cached idle video, named `<persona>.mp4`; the persona screen plays it so
+        // that looking at a face mints nothing. Only simple names inside the cache
+        // directory are served, and the disk is the truth — a restart needs no warm-up.
         const name = pathname.slice("/plugins/anam-avatar/call/face/".length);
-        const file = faceCache.get(name);
+        const safe = name.length > 0 && !name.includes("/") && !name.includes("\\") && !name.includes("..") && name.endsWith(".mp4");
+        const file = safe ? join(FACE_CACHE_DIR, name) : undefined;
         if (!file || !existsSync(file)) {
           res.writeHead(404);
           res.end();
