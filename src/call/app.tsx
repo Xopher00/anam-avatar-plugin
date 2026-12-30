@@ -72,6 +72,8 @@ function usePersonas(host: Remote<Host>, chatAgent: string) {
     },
     enabled: !!chosen,
     staleTime: Infinity,
+    // A mint during a call fills the cache: re-probe when the call ends.
+    refetchInterval: (query) => (query.state.data ? false : 10_000),
   });
   const idleVideoUrl = face.data ?? undefined;
   const failed = agents.error ?? (chosen ? null : list.error);
