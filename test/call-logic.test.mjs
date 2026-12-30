@@ -189,7 +189,7 @@ test("hanging up while it connects stops the session that lands late", async () 
 });
 
 // The machine, with a fake host and agent: stall notice and leaving a call.
-function machineRig() {
+function machineRig(overrides = {}) {
   const clients = [];
   const logs = [];
   const ended = [];
@@ -202,6 +202,7 @@ function machineRig() {
   anam.showIn(video);
   const host = {
     startSession: async () => ({ sessionToken: "token" }),
+    ...overrides,
     endSession: async (sessionId) => { ended.push(sessionId); },
     log: async (text) => { logs.push(text); },
     record: async () => {},
@@ -259,4 +260,26 @@ test("leaving the call ends the session at supply", async () => {
   r.actor.send({ type: "end", reason: "left" });
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(r.ended, ["s-1"]);
+});
+
+// The idle video is cached by the gateway on every mint; the call page asks the
+// cache when a persona is merely chosen, so looking at a face mints nothing.
+test("choosing a persona mints no token; a call start does", async (t) => {
+  mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  t.after(() => mock.timers.reset());
+  let mints = 0;
+  const r = machineRig({
+    startSession: async () => {
+      mints++;
+      return { sessionToken: "token", idleVideoUrl: "/plugins/anam-avatar/call/face/main.portrait.mp4" };
+    },
+  });
+  r.actor.send({ type: "choose", persona: { id: "main" } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(mints, 0, "choosing mints nothing");
+  const client = await inCall(r);
+  assert.equal(mints, 1, "a call start mints once");
+  r.actor.send({ type: "end", reason: "left" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(mints, 1);
 });

@@ -60,10 +60,24 @@ function usePersonas(host: Remote<Host>, chatAgent: string) {
     localStorage.setItem(LAST_PERSONA, JSON.stringify({ id, label, agentId }));
     setLast({ id, label, agentId });
   };
+  // The cached idle video of the chosen persona, if a call has been made on this agent
+  // before. Local file, no token: browsing personas mints nothing.
+  const cachedIdle = chosen ? `/plugins/anam-avatar/call/face/${encodeURIComponent(chosen.id)}.mp4` : undefined;
+  const face = useQuery({
+    queryKey: ["face", chosen?.id],
+    queryFn: async () => {
+      if (!chosen) return undefined;
+      const answer = await fetch(cachedIdle!, { method: "HEAD" });
+      return answer.ok ? cachedIdle : undefined;
+    },
+    enabled: !!chosen,
+    staleTime: Infinity,
+  });
+  const idleVideoUrl = face.data ?? undefined;
   const failed = agents.error ?? (chosen ? null : list.error);
   const unusable = failed ? `The personas could not be loaded: ${failed.message}`
     : whyUnusable(chosen, record, agents.data, list.isPending && !last);
-  return { personas, agentIds: agents.data ?? [], record, chosen, choose, unusable, refetch: list.refetch };
+  return { personas, agentIds: agents.data ?? [], record, chosen, choose, idleVideoUrl, refetchFace: face.refetch, unusable, refetch: list.refetch };
 }
 
 function useCall(host: Remote<Host>) {
@@ -138,10 +152,20 @@ function ChatSheet({ open, onClose, upright, name, status }: { open: boolean; on
 function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
   const { context, dispatch, actor, inCall, live, speaking, answering, waitingForTap, status, bars } = useCall(host);
   const chatAgent = /^agent:([^:]+):/.exec(opening.chatKey ?? "")?.[1];
-  const { personas, agentIds, record, chosen, choose, unusable, refetch } = usePersonas(host, chatAgent ?? "main");
+  const { personas, agentIds, record, chosen, choose, idleVideoUrl, refetchFace, unusable, refetch } = usePersonas(host, chatAgent ?? "main");
   const [editing, setEditing] = useState<{ persona?: PersonaRecord }>();
   const [chatOpen, setChatOpen] = useState(false);
   const heldAs = useSyncExternalStore(onOrientation, orientation);
+
+  // A mint during a call fills the cache: after the call ends, look once more.
+  const wasInCall = useRef(false);
+  useEffect(() => {
+    if (inCall) wasInCall.current = true;
+    else if (wasInCall.current) {
+      wasInCall.current = false;
+      void refetchFace();
+    }
+  }, [inCall, refetchFace]);
 
   // Also after an edit: the token held has the old face and voice.
   const [edits, setEdits] = useState(0);
@@ -185,7 +209,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
     <AssistantRuntimeProvider runtime={runtime}>
       <div className={cn("flex min-h-0 flex-1 flex-col", chatOpen && inCall && !upright && "sm:pr-[28rem]")}>
         <div className="flex min-h-0 flex-1 justify-center p-2">
-          <PictureBox shape={context.shape} inCall={inCall} live={live} idleVideoUrl={context.idleVideoUrl} onVideo={(video) => context.anam.showIn(video)}>
+          <PictureBox shape={context.shape} inCall={inCall} live={live} idleVideoUrl={inCall ? context.idleVideoUrl : idleVideoUrl} onVideo={(video) => context.anam.showIn(video)}>
             {waitingForTap && (
               <Button size="lg" className="absolute top-1/2 left-1/2 h-14 -translate-1/2 rounded-full px-8 text-lg" onClick={() => dispatch({ type: "tap" })}>
                 <Volume2Icon />Tap to start

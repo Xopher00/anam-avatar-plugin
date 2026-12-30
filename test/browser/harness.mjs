@@ -204,6 +204,14 @@ function site(files, asked, anam) {
   Object.assign(files, { "/": ["text/html", PAGE], "/peer": ["text/html", PEER_PAGE], "/plugins/anam-avatar/call": ["text/html", callHtml] });
   return createSite((request, response) => {
     const path = request.url.split("?")[0];
+    // The face route stands in for the gateway's cache: once a mint has happened, the
+    // persona screen can ask for the file without minting anything.
+    if (path === "/plugins/anam-avatar/call/face/main.mp4") {
+      if (!anam.sessions) { response.writeHead(404); return response.end(); }
+      const [type, content] = files["/idle.webm"];
+      response.writeHead(200, { "Content-Type": type });
+      return response.end(content);
+    }
     if (path === "/v1/chat/completions") return chatEndpoint(request, response, asked);
     if (path === "/supply-ends") {
       if (request.url.endsWith(`?${anam.counted}`)) anam.counted = "";

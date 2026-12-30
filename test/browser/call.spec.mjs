@@ -6,13 +6,21 @@ const SHORT = Array.from({ length: 8 }, (_, i) => `short${i} `).join("");
 
 test("a persona moves before the call, and one tap on Connect shows the moving, speaking avatar", async ({ call }) => {
   await call.open();
-  const preview = call.frame.getByTestId("idle");
-  await expect(preview).toBeVisible();
-  await expect.poll(() => preview.evaluate((v) => v.currentTime)).toBeGreaterThan(0);
+  // No cache yet on this fresh agent: the first call is what fills it.
+  await expect(call.frame.getByTestId("idle")).toHaveCount(0);
   await call.press("Connect");
   await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
   expect(await call.plays()).toBe(true);
-  await expect(preview).toBeHidden();
+});
+
+test("after a first call the persona screen shows the cached face with no new token", async ({ call }) => {
+  await call.open();
+  await call.press("Connect");
+  await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
+  const tokensAfterFirst = await call.tokens();
+  await call.press("Disconnect");
+  await expect(call.frame.getByTestId("idle")).toBeVisible();
+  expect(await call.tokens()).toBe(tokensAfterFirst, "the cached preview mints nothing");
 });
 
 // The owner's phone showed "Live" over the idle loop for a whole call: the browser had refused
@@ -89,6 +97,9 @@ test("a refused microphone is named on the screen, and typing still works", asyn
 
 test("both pictures fill one box of the screen's shape, and the keyboard leaves the typing box free", async ({ call, isMobile }) => {
   await call.open();
+  await call.press("Connect");
+  await expect(call.status).toHaveText("Listening", { timeout: 20_000 });
+  await call.press("Disconnect");
   const box = call.frame.getByTestId("picture"), sizeOf = async (what) => { const { x, y, width, height } = await what.boundingBox(); return { x, y, width, height }; };
   await expect(call.frame.getByTestId("idle")).toBeVisible();
   const before = await sizeOf(box);
