@@ -103,12 +103,14 @@ they are sent as Cloudflare Access headers.
 
 ## The face cache
 
-Every mint also caches the idle video at `face-cache/<persona>.<orientation>.mp4`
-beside the plugin, and the call page serves it back at
+Every mint also caches the idle video in the gateway's state directory, at
+`anam-avatar/face-cache/<persona>.mp4` (declared regenerable, so backups may
+skip it), and the call page serves it back at
 `/plugins/anam-avatar/call/face/<persona>.mp4`. The persona screen plays the
 cached file, so looking at a face mints nothing; the token is asked for only
-when a call starts. The cache is fresh on every call by definition, and a face
-no one has called yet shows nothing until the first call fills it.
+when a call starts. The cache is fresh on every call by definition, a download
+that does not finish in 30 s is dropped, and a face no one has called yet
+shows nothing until the first call fills it.
 
 ## Known limits
 
