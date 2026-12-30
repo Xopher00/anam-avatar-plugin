@@ -72,14 +72,12 @@ function usePersonas(host: Remote<Host>, chatAgent: string) {
     },
     enabled: !!chosen,
     staleTime: Infinity,
-    // A mint during a call fills the cache: re-probe when the call ends.
-    refetchInterval: (query) => (query.state.data ? false : 10_000),
   });
   const idleVideoUrl = face.data ?? undefined;
   const failed = agents.error ?? (chosen ? null : list.error);
   const unusable = failed ? `The personas could not be loaded: ${failed.message}`
     : whyUnusable(chosen, record, agents.data, list.isPending && !last);
-  return { personas, agentIds: agents.data ?? [], record, chosen, choose, idleVideoUrl, unusable, refetch: list.refetch };
+  return { personas, agentIds: agents.data ?? [], record, chosen, choose, idleVideoUrl, refetchFace: face.refetch, unusable, refetch: list.refetch };
 }
 
 function useCall(host: Remote<Host>) {
@@ -154,10 +152,20 @@ function ChatSheet({ open, onClose, upright, name, status }: { open: boolean; on
 function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
   const { context, dispatch, actor, inCall, live, speaking, answering, waitingForTap, status, bars } = useCall(host);
   const chatAgent = /^agent:([^:]+):/.exec(opening.chatKey ?? "")?.[1];
-  const { personas, agentIds, record, chosen, choose, idleVideoUrl, unusable, refetch } = usePersonas(host, chatAgent ?? "main");
+  const { personas, agentIds, record, chosen, choose, idleVideoUrl, refetchFace, unusable, refetch } = usePersonas(host, chatAgent ?? "main");
   const [editing, setEditing] = useState<{ persona?: PersonaRecord }>();
   const [chatOpen, setChatOpen] = useState(false);
   const heldAs = useSyncExternalStore(onOrientation, orientation);
+
+  // A mint during a call fills the cache: after the call ends, look once more.
+  const wasInCall = useRef(false);
+  useEffect(() => {
+    if (inCall) wasInCall.current = true;
+    else if (wasInCall.current) {
+      wasInCall.current = false;
+      void refetchFace();
+    }
+  }, [inCall, refetchFace]);
 
   // Also after an edit: the token held has the old face and voice.
   const [edits, setEdits] = useState(0);
