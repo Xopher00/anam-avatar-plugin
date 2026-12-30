@@ -67,8 +67,8 @@ function usePersonas(host: Remote<Host>, chatAgent: string) {
     queryKey: ["face", chosen?.id],
     queryFn: async () => {
       if (!chosen) return undefined;
-      const probe = await fetch(cachedIdle!, { method: "HEAD" });
-      return probe.ok ? cachedIdle : undefined;
+      const answer = await fetch(cachedIdle!, { method: "HEAD" });
+      return answer.ok ? cachedIdle : undefined;
     },
     enabled: !!chosen,
     staleTime: Infinity,

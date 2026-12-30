@@ -113,30 +113,26 @@ function refusalText(status: number, text: string): string {
   return typeof message === "string" && message ? message : `supply ${status}: ${text.slice(0, 300)}`;
 }
 
-// The idle video of the last mint, cached per persona and orientation. Fresh on every
-// call, because the mint that made it is the same one the call uses; between calls the
-// persona screen plays the file instead of minting a token just to look at a face.
+// The idle video of the last mint, cached per persona. Fresh on every call, because
+// the mint that made it is the same one the call uses; between calls the persona
+// screen plays the file instead of minting a token just to look at a face.
 const FACE_CACHE_DIR = join(dirname(fileURLToPath(import.meta.url)), "face-cache");
 const faceCache: Map<string, string> = new Map();
 
-function cachePath(personaId: string, orientation: string): string {
-  return join(FACE_CACHE_DIR, `${encodeURIComponent(personaId)}.${orientation}.mp4`);
-}
-
 /** Download one signed asset URL and leave the bytes on disk; a failure leaves the old file alone. */
-async function cacheIdleVideo(personaId: string, orientation: string, url: string): Promise<void> {
+async function cacheIdleVideo(personaId: string, url: string): Promise<void> {
   try {
     mkdirSync(FACE_CACHE_DIR, { recursive: true });
     const answer = await fetchVideo(url);
     if (!answer || answer.status !== 200 || !answer.stream) return;
-    const target = cachePath(personaId, orientation);
+    const target = join(FACE_CACHE_DIR, `${encodeURIComponent(personaId)}.mp4`);
     const write = createWriteStream(`${target}.part`);
     await new Promise<void>((resolve, reject) => {
       answer.stream.pipe(write);
       write.on("finish", resolve);
       write.on("error", reject);
     });
-    faceCache.set(`${personaId}.${orientation}`, target);
+    faceCache.set(personaId, target);
   } catch (error) {
     console.warn(`anam-avatar: idle video not cached: ${String(error)}`);
   }
@@ -261,7 +257,7 @@ const plugin = defineFeaturePlugin({
           { sessionToken: string; idleVideoUrl?: string | null; faceState?: string };
         // Cache while the mint is fresh: the call plays the live URL, later views of
         // the same persona play the file until the next mint replaces it.
-        if (idleVideoUrl) void cacheIdleVideo(input.persona, input.orientation, idleVideoUrl);
+        if (idleVideoUrl) void cacheIdleVideo(input.persona, idleVideoUrl);
         return { sessionToken, ...(idleVideoUrl ? { idleVideoUrl } : {}), ...(faceState ? { faceState } : {}) };
       },
       async end_session({ sessionId }: { sessionId: string }) {
