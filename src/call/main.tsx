@@ -2,7 +2,7 @@
 import { wrap } from "comlink";
 import { createRoot } from "react-dom/client";
 import type { Host } from "../host.js";
-import { App } from "./app.js";
+import { App } from "./server-app.js";
 
 addEventListener("message", function connect({ source, origin, ports: [port] }) {
   if (source !== window.parent || origin !== location.origin || !port) return;
