@@ -40,6 +40,7 @@ function keepCall(feature: ReturnType<typeof featureOf>) {
         // One try: supply refuses a session it no longer knows, and that must not slow every start.
         forget(leftover);
       }
+      await feature.invoke("kill_sessions", {}).catch(() => {});
       return feature.invoke("start_session", input);
     },
     sessionOpened: (sessionId) => localStorage.setItem(OPEN_SESSION, sessionId),
