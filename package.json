@@ -24,8 +24,6 @@
   },
   "devDependencies": {
     "@anam-ai/js-sdk": "4.31.0",
-    "@assistant-ui/react": "0.16.0",
-    "@assistant-ui/react-markdown": "0.14.31",
     "@playwright/test": "1.66.1",
     "@sindresorhus/slugify": "4.0.1",
     "@tailwindcss/cli": "4.3.5",
