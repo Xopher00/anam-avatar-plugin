@@ -38,7 +38,9 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
   const client = useRef<AnamClient | undefined>(undefined);
   const sessionId = useRef<string | undefined>(undefined);
   const stopping = useRef(false);
-  const wasLive = useRef(false);
+  const joining = useRef(false);
+  const generation = useRef(0);
+  const startedOnce = useRef(false);
   const shape = useSyncExternalStore(onOrientation, orientation);
 
   const choose = (persona: PersonaRecord) => {
@@ -46,36 +48,62 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
     setChosenId(persona.id);
   };
 
-  async function join(persona: PersonaRecord) {
-    const { sessionToken, idleVideoUrl: idle } = await host.startSession({ persona: persona.id, orientation: shape });
-    if (idle) setIdleVideoUrl(idle);
-    const next = createClient(sessionToken);
-    client.current = next;
-    next.addListener(AnamEvent.SESSION_READY, (id: string) => {
-      sessionId.current = id;
-      host.sessionOpened(id);
-      wasLive.current = true;
-      setLive(true);
-      setStatus("Listening");
-    });
-    next.addListener(AnamEvent.MESSAGE_HISTORY_UPDATED, (history: Message[]) => setMessages(history));
-    next.addListener(AnamEvent.USER_SPEECH_STARTED, () => setStatus("Hearing you"));
-    next.addListener(AnamEvent.USER_SPEECH_ENDED, () => setStatus("Thinking…"));
-    next.addListener(AnamEvent.CONNECTION_CLOSED, () => {
-      setLive(false);
-      if (sessionId.current) void host.endSession(sessionId.current).catch(() => {});
-      sessionId.current = undefined;
-      // A session cap is not the end of the call: rejoin on a fresh
-      // session. The agent session behind it never changed.
-      if (!stopping.current && wasLive.current) {
-        setStatus("One moment…");
-        void join(persona).catch((error) => { setStatus(String(error)); setInCall(false); });
-      }
-    });
-    next.addListener(AnamEvent.SERVER_WARNING, (text: string) => { setStatus(text); void host.log(`server warning: ${text}`); });
-    void host.log(`joining ${persona.id}`);
-    await next.streamToVideoElement("anam-live");
-    void host.log(`streaming ${persona.id}`);
+  async function join(persona: PersonaRecord, rejoins = 0): Promise<void> {
+    if (joining.current || stopping.current) return;
+    joining.current = true;
+    const mine = ++generation.current;
+    const current = () => generation.current === mine && !stopping.current;
+    try {
+      const { sessionToken, idleVideoUrl: idle } = await host.startSession({ persona: persona.id, orientation: shape });
+      if (!current()) return;
+      if (idle) setIdleVideoUrl(idle);
+      const next = createClient(sessionToken);
+      client.current = next;
+      let wasLive = false;
+      next.addListener(AnamEvent.SESSION_READY, (id: string) => {
+        if (!current()) return;
+        sessionId.current = id;
+        host.sessionOpened(id);
+        wasLive = true;
+        setLive(true);
+        setStatus("Listening");
+        void host.log(`live ${persona.id} ${id}`);
+      });
+      next.addListener(AnamEvent.MESSAGE_HISTORY_UPDATED, (history: Message[]) => { if (current()) setMessages(history); });
+      next.addListener(AnamEvent.USER_SPEECH_STARTED, () => { if (current()) setStatus("Hearing you"); });
+      next.addListener(AnamEvent.USER_SPEECH_ENDED, () => { if (current()) setStatus("Thinking…"); });
+      next.addListener(AnamEvent.SERVER_WARNING, (text: string) => {
+        if (!current()) return;
+        setStatus(text);
+        void host.log(`server warning: ${text}`);
+      });
+      next.addListener(AnamEvent.CONNECTION_CLOSED, (reason: string, details?: string) => {
+        if (!current()) return;
+        void host.log(`closed ${persona.id}: ${reason}${details ? ` ${details}` : ""}`);
+        setLive(false);
+        const ended = sessionId.current;
+        sessionId.current = undefined;
+        if (ended) void host.endSession(ended).catch(() => {});
+        // Rejoin only a session that actually went live (the cap),
+        // a few times at most, never in a tight loop.
+        if (wasLive && rejoins < 10) {
+          setStatus("One moment…");
+          setTimeout(() => { joining.current = false; void join(persona, rejoins + 1); }, 2000);
+        } else {
+          joining.current = false;
+          setInCall(false);
+          setStatus(wasLive ? "Call ended" : `Could not connect: ${reason}`);
+        }
+      });
+      void host.log(`joining ${persona.id}`);
+      await next.streamToVideoElement("anam-live");
+    } catch (error) {
+      joining.current = false;
+      if (!current()) return;
+      setStatus(String(error));
+      void host.log(`call failed: ${String(error)}`);
+      setInCall(false);
+    }
   }
 
   async function start() {
@@ -84,12 +112,13 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
     setInCall(true);
     setMessages([]);
     setStatus("Connecting…");
-    try { await join(chosen); }
-    catch (error) { setStatus(String(error)); void host.log(`call failed: ${String(error)}`); setInCall(false); }
+    await join(chosen);
   }
 
   async function stop() {
     stopping.current = true;
+    generation.current++;
+    joining.current = false;
     setInCall(false);
     setLive(false);
     setStatus("Not in a call");
@@ -100,7 +129,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
   }
 
   useEffect(() => {
-    if (opening.startAtOnce && chosen && !inCall) void start();
+    if (opening.startAtOnce && chosen && !startedOnce.current) { startedOnce.current = true; void start(); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opening.startAtOnce, chosen?.id]);
 
