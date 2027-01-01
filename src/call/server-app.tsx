@@ -70,7 +70,10 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
         void join(persona).catch((error) => { setStatus(String(error)); setInCall(false); });
       }
     });
+    next.addListener(AnamEvent.SERVER_WARNING, (text: string) => { setStatus(text); void host.log(`server warning: ${text}`); });
+    void host.log(`joining ${persona.id}`);
     await next.streamToVideoElement("anam-live");
+    void host.log(`streaming ${persona.id}`);
   }
 
   async function start() {
@@ -80,7 +83,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
     setMessages([]);
     setStatus("Connecting…");
     try { await join(chosen); }
-    catch (error) { setStatus(String(error)); setInCall(false); }
+    catch (error) { setStatus(String(error)); void host.log(`call failed: ${String(error)}`); setInCall(false); }
   }
 
   async function stop() {
