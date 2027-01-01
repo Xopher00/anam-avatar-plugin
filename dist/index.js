@@ -7,6 +7,7 @@ import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
 import { getToolPluginMetadata } from "openclaw/plugin-sdk/tool-plugin";
 import { Type } from "typebox";
+import { createRemoteJWKSet, jwtVerify } from "jose";
 import { contract } from "./contract.js";
 import { SAVE_PERSONA, fromSupply, toSupply } from "./personas.js";
 import { VERSION } from "./version.js";
@@ -201,7 +202,7 @@ function registerCallPage(api) {
     });
 }
 // Server-side brain: supply forwards one Anam turn here with the
-// dedicated turn token; the turn runs on this gateway's own chat
+// identity card; the turn runs on this gateway's own chat
 // completions endpoint over loopback and streams back as SSE.
 function registerLlmRoute(api) {
     api.registerHttpRoute({
@@ -209,8 +210,13 @@ function registerLlmRoute(api) {
         match: "exact",
         auth: "plugin",
         async handler(req, res) {
-            const token = process.env.ANAM_TURN_TOKEN;
-            if (!token || req.headers.authorization !== `Bearer ${token}`) {
+            const card = req.headers["x-vercel-oidc-token"];
+            const verified = typeof card === "string" && await jwtVerify(card, createRemoteJWKSet(new URL("https://oidc.vercel.com/pricekr1221-1472/.well-known/jwks")), {
+                issuer: "https://oidc.vercel.com/pricekr1221-1472",
+                audience: "https://vercel.com/pricekr1221-1472",
+                subject: "owner:pricekr1221-1472:project:origin-533be6f4:environment:production",
+            }).then(() => true, () => false);
+            if (!verified) {
                 res.writeHead(401, { "Content-Type": "application/json" });
                 res.end(JSON.stringify({ error: { message: "unauthorized" } }));
                 return true;
