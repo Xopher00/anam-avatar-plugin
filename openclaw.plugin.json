@@ -1,8 +1,8 @@
 {
   "id": "anam-avatar",
   "name": "Anam Avatar",
-  "description": "Anam face layer for OpenClaw, client-side brain.",
-  "version": "0.11.3-647c7fd",
+  "description": "Anam face layer for OpenClaw, server-side brain.",
+  "version": "0.12.0-6b479b1",
   "backupResources": [
     {
       "disposition": "regenerable",
@@ -23,7 +23,7 @@
     "onStartup": true
   },
   "controlUi": {
-    "entry": "dist/control-ui/76811e1eda0ec03576db09636b08f8c39523b5df366ef11ef839922a13375fab/index.js"
+    "entry": "dist/control-ui/809dc483615368eefc886b44076482e59a19d4bdfd5ddf2b11a00950b51abb09/index.js"
   },
   "contracts": {
     "tools": []

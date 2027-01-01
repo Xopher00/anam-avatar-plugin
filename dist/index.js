@@ -7,7 +7,10 @@ import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { defineFeaturePlugin } from "openclaw/plugin-sdk/feature-plugin";
 import { getToolPluginMetadata } from "openclaw/plugin-sdk/tool-plugin";
 import { Type } from "typebox";
+import { Value } from "typebox/value";
 import { createRemoteJWKSet, jwtVerify } from "jose";
+import { readJsonBodyWithLimit } from "openclaw/plugin-sdk/webhook-request-guards";
+import { isSilentReplyText } from "openclaw/plugin-sdk/reply-runtime";
 import { contract } from "./contract.js";
 import { SAVE_PERSONA, fromSupply, toSupply } from "./personas.js";
 import { VERSION } from "./version.js";
@@ -202,64 +205,110 @@ function registerCallPage(api) {
     });
 }
 // Server-side brain: supply forwards one Anam turn here with the
-// identity card; the turn runs on this gateway's own chat
-// completions endpoint over loopback and streams back as SSE.
+// identity card; the turn runs in-process on the named agent's
+// session via the runtime and streams back as OpenAI SSE chunks.
+const SUPPLY_JWKS = createRemoteJWKSet(new URL("https://oidc.vercel.com/pricekr1221-1472/.well-known/jwks"));
+const TurnBody = Type.Object({
+    agentId: Type.String({ minLength: 1 }),
+    sessionKey: Type.String({ minLength: 1 }),
+    text: Type.String(),
+});
 function registerLlmRoute(api) {
     api.registerHttpRoute({
         path: "/plugins/anam-avatar/llm",
         match: "exact",
         auth: "plugin",
         async handler(req, res) {
+            const fail = (status, message) => {
+                res.writeHead(status, { "Content-Type": "application/json" });
+                res.end(JSON.stringify({ error: { message } }));
+                return true;
+            };
             const card = req.headers["x-vercel-oidc-token"];
-            const verified = typeof card === "string" && await jwtVerify(card, createRemoteJWKSet(new URL("https://oidc.vercel.com/pricekr1221-1472/.well-known/jwks")), {
-                issuer: "https://oidc.vercel.com/pricekr1221-1472",
-                audience: "https://vercel.com/pricekr1221-1472",
-                subject: "owner:pricekr1221-1472:project:origin-533be6f4:environment:production",
-            }).then(() => true, () => false);
-            if (!verified) {
-                res.writeHead(401, { "Content-Type": "application/json" });
-                res.end(JSON.stringify({ error: { message: "unauthorized" } }));
-                return true;
-            }
-            const chunks = [];
-            for await (const chunk of req)
-                chunks.push(chunk);
-            let body;
+            if (typeof card !== "string")
+                return fail(401, "unauthorized");
             try {
-                body = JSON.parse(Buffer.concat(chunks).toString());
+                await jwtVerify(card, SUPPLY_JWKS, {
+                    issuer: "https://oidc.vercel.com/pricekr1221-1472",
+                    audience: "https://vercel.com/pricekr1221-1472",
+                    subject: "owner:pricekr1221-1472:project:origin-533be6f4:environment:production",
+                });
             }
-            catch {
-                res.writeHead(400);
-                res.end();
-                return true;
+            catch (error) {
+                const code = error.code ?? error.name;
+                console.warn(`anam-avatar: turn card refused: ${code}`);
+                return fail(401, "unauthorized");
             }
-            if (!body.agentId || !body.sessionKey || typeof body.text !== "string") {
-                res.writeHead(400, { "Content-Type": "application/json" });
-                res.end(JSON.stringify({ error: { message: "agentId, sessionKey and text are required" } }));
-                return true;
+            const read = await readJsonBodyWithLimit(req, { maxBytes: 64 * 1024, timeoutMs: 10_000 });
+            if (!read.ok)
+                return fail(400, read.error);
+            if (!Value.Check(TurnBody, read.value))
+                return fail(400, "agentId, sessionKey and text are required");
+            const body = read.value;
+            if (!body.sessionKey.startsWith(`agent:${body.agentId}:`)) {
+                return fail(400, "sessionKey does not name agentId");
             }
-            const port = process.env.OPENCLAW_GATEWAY_PORT ?? "18789";
-            const upstream = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
-                method: "POST",
-                headers: { "content-type": "application/json", "x-openclaw-session-key": body.sessionKey },
-                body: JSON.stringify({
-                    model: `openclaw/${body.agentId}`, stream: true,
-                    messages: [{ role: "user", content: body.text }],
-                }),
-            }).catch(() => null);
-            if (!upstream || !upstream.body) {
-                res.writeHead(502, { "Content-Type": "application/json" });
-                res.end(JSON.stringify({ error: { message: "gateway unreachable" } }));
-                return true;
+            const cfg = api.config;
+            const workspaceDir = api.runtime.agent.resolveAgentWorkspaceDir(cfg, body.agentId);
+            const entry = await api.runtime.agent.session.getSessionEntryAsync({
+                agentId: body.agentId, sessionKey: body.sessionKey,
+            }).catch(() => undefined);
+            const abort = new AbortController();
+            req.on("close", () => abort.abort());
+            let sent = "";
+            let started = false;
+            const chunk = (content, finish = null) => {
+                if (!started) {
+                    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
+                    started = true;
+                }
+                const frame = {
+                    id: `chatcmpl-${runId}`, created: Math.floor(Date.now() / 1000),
+                    model: `openclaw/${body.agentId}`, object: "chat.completion.chunk",
+                    choices: [{ index: 0, delta: content ? { content } : {}, finish_reason: finish, logprobs: null }],
+                };
+                res.write(`data: ${JSON.stringify(frame)}\n\n`);
+            };
+            const runId = randomUUID();
+            try {
+                await api.runtime.agent.ensureAgentWorkspace({ dir: workspaceDir });
+                const result = await api.runtime.agent.runEmbeddedAgent({
+                    agentId: body.agentId,
+                    config: cfg,
+                    sessionId: entry?.sessionId ?? `anam-avatar:${body.sessionKey}`,
+                    sessionKey: body.sessionKey,
+                    runId,
+                    workspaceDir,
+                    prompt: body.text,
+                    timeoutMs: api.runtime.agent.resolveAgentTimeoutMs({ cfg }),
+                    abortSignal: abort.signal,
+                    terminalReplyExpectation: "required",
+                    messageChannel: "anam",
+                    onPartialReply: (payload) => {
+                        const delta = payload.replace
+                            ? (payload.text ?? "").slice(sent.length)
+                            : payload.delta ?? (payload.text ?? "").slice(sent.length);
+                        if (delta && !isSilentReplyText(payload.text)) {
+                            sent += delta;
+                            chunk(delta);
+                        }
+                    },
+                });
+                if (!sent) {
+                    const text = (result.payloads ?? []).map((payload) => payload.text ?? "").join("");
+                    if (text && !isSilentReplyText(text)) {
+                        sent = text;
+                        chunk(text);
+                    }
+                }
             }
-            res.writeHead(upstream.status, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
-            const reader = upstream.body.getReader();
-            for (;;) {
-                const { done, value } = await reader.read();
-                if (done)
-                    break;
-                res.write(Buffer.from(value));
+            catch (error) {
+                if (!started)
+                    return fail(502, `agent turn failed: ${error instanceof Error ? error.message : String(error)}`);
+                console.warn(`anam-avatar: turn stream ended early: ${String(error)}`);
             }
+            chunk("", "stop");
+            res.write("data: [DONE]\n\n");
             res.end();
             return true;
         },
@@ -268,7 +317,7 @@ function registerLlmRoute(api) {
 const plugin = defineFeaturePlugin({
     contract,
     name: "Anam Avatar",
-    description: "Anam face layer for OpenClaw, client-side brain.",
+    description: "Anam face layer for OpenClaw, server-side brain.",
     setup(api) {
         const config = (api.pluginConfig ??
             api.config
