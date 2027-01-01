@@ -350,15 +350,19 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-0 flex-1 justify-center p-2">
-        <PictureBox shape={shape} inCall={inCall} live={live} idleVideoUrl={idleVideoUrl} onVideo={() => {}} />
+        <PictureBox shape={shape} inCall={inCall} live={live} idleVideoUrl={idleVideoUrl}>
+          {inCall && messages.length > 0 && (
+            // Reversed, the browser keeps the newest line in view.
+            <div className="absolute inset-x-0 bottom-0 flex max-h-2/5 flex-col-reverse overflow-y-auto bg-black/50 px-4 py-2 text-sm text-white">
+              <div>
+                {messages.map((message, index) => (
+                  <p key={index} className={cn("py-1", message.role === "user" ? "text-right" : "")}>{message.content}</p>
+                ))}
+              </div>
+            </div>
+          )}
+        </PictureBox>
       </div>
-      {inCall && messages.length > 0 && (
-        <div className="max-h-40 overflow-y-auto px-4 text-sm">
-          {messages.map((message, index) => (
-            <p key={index} className={cn("py-1", message.role === "user" ? "text-right" : "")}>{message.content}</p>
-          ))}
-        </div>
-      )}
       <footer className="flex shrink-0 flex-col items-center gap-3 px-3 pt-1 pb-4">
         <div className="flex h-8 items-center gap-3">
           <h1 className="font-semibold">{chosen?.label ?? "Video call"}</h1>

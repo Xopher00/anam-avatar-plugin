@@ -35,6 +35,21 @@ jobs:
           name: package
           path: package.tgz*
 
+  browser:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.24.0
+          cache: npm
+      - name: Make a call in Chromium and Firefox
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx playwright install --with-deps chromium firefox
+          npx playwright test
+
   publish:
     if: github.event_name == 'push'
     needs: [build]
