@@ -1,8 +1,8 @@
 {
   "id": "anam-avatar",
   "name": "Anam Avatar",
-  "description": "Anam face layer for OpenClaw, client-side brain.",
-  "version": "0.11.3",
+  "description": "Anam face layer for OpenClaw, server-side brain.",
+  "version": "0.12.0",
   "backupResources": [
     { "disposition": "regenerable", "scope": "state", "relativePath": "anam-avatar/face-cache" }
   ],
