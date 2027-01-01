@@ -41,6 +41,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
   const joining = useRef(false);
   const generation = useRef(0);
   const startedOnce = useRef(false);
+  const rejoinTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const shape = useSyncExternalStore(onOrientation, orientation);
 
   const choose = (persona: PersonaRecord) => {
@@ -86,9 +87,9 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
         if (ended) void host.endSession(ended).catch(() => {});
         // Rejoin only a session that actually went live (the cap),
         // a few times at most, never in a tight loop.
-        if (wasLive && rejoins < 10) {
+        if (wasLive && rejoins < 10 && reason === "CONNECTION_CLOSED_CODE_SERVER_CLOSED_CONNECTION") {
           setStatus("One moment…");
-          setTimeout(() => { joining.current = false; void join(persona, rejoins + 1); }, 2000);
+          rejoinTimer.current = setTimeout(() => { joining.current = false; void join(persona, rejoins + 1); }, 2000);
         } else {
           joining.current = false;
           setInCall(false);
@@ -96,7 +97,10 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
         }
       });
       void host.log(`joining ${persona.id}`);
-      await next.streamToVideoElement("anam-live");
+      await Promise.race([
+        next.streamToVideoElement("anam-live"),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("connect timed out")), 20000)),
+      ]);
     } catch (error) {
       joining.current = false;
       if (!current()) return;
@@ -119,6 +123,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
     stopping.current = true;
     generation.current++;
     joining.current = false;
+    clearTimeout(rejoinTimer.current);
     setInCall(false);
     setLive(false);
     setStatus("Not in a call");
@@ -128,6 +133,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
     client.current = undefined;
   }
 
+  useEffect(() => () => { void stop(); }, []);
   useEffect(() => {
     if (opening.startAtOnce && chosen && !startedOnce.current) { startedOnce.current = true; void start(); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
