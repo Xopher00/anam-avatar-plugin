@@ -200,6 +200,65 @@ function registerCallPage(api) {
         },
     });
 }
+// Server-side brain: supply forwards one Anam turn here with the
+// dedicated turn token; the turn runs on this gateway's own chat
+// completions endpoint over loopback and streams back as SSE.
+function registerLlmRoute(api) {
+    api.registerHttpRoute({
+        path: "/plugins/anam-avatar/llm",
+        match: "exact",
+        auth: "plugin",
+        async handler(req, res) {
+            const token = process.env.ANAM_TURN_TOKEN;
+            if (!token || req.headers.authorization !== `Bearer ${token}`) {
+                res.writeHead(401, { "Content-Type": "application/json" });
+                res.end(JSON.stringify({ error: { message: "unauthorized" } }));
+                return true;
+            }
+            const chunks = [];
+            for await (const chunk of req)
+                chunks.push(chunk);
+            let body;
+            try {
+                body = JSON.parse(Buffer.concat(chunks).toString());
+            }
+            catch {
+                res.writeHead(400);
+                res.end();
+                return true;
+            }
+            if (!body.agentId || !body.sessionKey || typeof body.text !== "string") {
+                res.writeHead(400, { "Content-Type": "application/json" });
+                res.end(JSON.stringify({ error: { message: "agentId, sessionKey and text are required" } }));
+                return true;
+            }
+            const port = process.env.OPENCLAW_GATEWAY_PORT ?? "18789";
+            const upstream = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+                method: "POST",
+                headers: { "content-type": "application/json", "x-openclaw-session-key": body.sessionKey },
+                body: JSON.stringify({
+                    model: `openclaw/${body.agentId}`, stream: true,
+                    messages: [{ role: "user", content: body.text }],
+                }),
+            }).catch(() => null);
+            if (!upstream || !upstream.body) {
+                res.writeHead(502, { "Content-Type": "application/json" });
+                res.end(JSON.stringify({ error: { message: "gateway unreachable" } }));
+                return true;
+            }
+            res.writeHead(upstream.status, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
+            const reader = upstream.body.getReader();
+            for (;;) {
+                const { done, value } = await reader.read();
+                if (done)
+                    break;
+                res.write(Buffer.from(value));
+            }
+            res.end();
+            return true;
+        },
+    });
+}
 const plugin = defineFeaturePlugin({
     contract,
     name: "Anam Avatar",
@@ -210,6 +269,7 @@ const plugin = defineFeaturePlugin({
                 ?.plugins?.entries?.["anam-avatar"]?.config ??
             {});
         registerCallPage(api);
+        registerLlmRoute(api);
         const askSupply = async (method, path, body) => {
             const supplyUrl = config.supplyUrl ?? process.env.ANAM_SUPPLY_URL;
             if (!supplyUrl)
