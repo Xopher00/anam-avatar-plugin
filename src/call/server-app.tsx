@@ -1,141 +1,349 @@
 // Server-side brain: Anam runs the conversation. This page is a
 // front end only — persona picker, video, microphone, transcript,
 // typed input, and rejoining when a session hits its cap.
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+//
+// Connect is Anam's documented SDK setup: session token minted
+// server-side, createClient(sessionToken), streamToVideoElement,
+// SESSION_READY is the live signal. Lifecycle mechanics are XState's;
+// rejoin backoff is p-retry's. No hand-rolled flags or timers.
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { AnamEvent, createClient, type AnamClient, type Message } from "@anam-ai/js-sdk";
+import {
+  AnamEvent, ConnectionClosedCode, createClient,
+  type AnamClient, type Message,
+} from "@anam-ai/js-sdk";
 import type { Remote } from "comlink";
 import { cn } from "cn";
+import { assign, fromPromise, setup } from "xstate";
+import { useMachine } from "@xstate/react";
+import pRetry from "p-retry";
+import { create } from "zustand";
+import { persist } from "zustand/middleware";
 import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import type { Host, Opening } from "../host.js";
+import type { Host, Opening, Orientation } from "../host.js";
 import type { PersonaRecord } from "../personas.js";
 import { VERSION } from "../version.js";
 import { PersonaSheet } from "./persona-form.js";
 import { PictureBox, onOrientation, orientation } from "./picture-box.js";
 
-const LAST_PERSONA = "anam-avatar.persona";
+const useLastPersona = create<{ id?: string; choose: (id: string) => void }>()(
+  persist(
+    (set) => ({ choose: (id) => set({ id }) }),
+    { name: "anam-avatar.persona" },
+  ),
+);
 
-function lastPersonaId(): string | undefined {
-  try { return JSON.parse(localStorage.getItem(LAST_PERSONA) ?? "")?.id; } catch { return undefined; }
+type CallEvent =
+  | { type: "START"; persona: PersonaRecord; shape: Orientation }
+  | { type: "STOP" }
+  | { type: "CLIENT"; client: AnamClient }
+  | { type: "IDLE_VIDEO"; url: string }
+  | { type: "HISTORY"; history: Message[] }
+  | { type: "PERSONA_SPEAKING" }
+  | { type: "USER_STARTED" }
+  | { type: "USER_ENDED" }
+  | { type: "WARNING"; text: string }
+  | { type: "CLOSED"; code: ConnectionClosedCode; details?: string }
+  | { type: "MUTE_TOGGLE" }
+  | { type: "SEND"; text: string };
+
+interface CallContext {
+  host: Remote<Host>;
+  persona?: PersonaRecord;
+  shape: Orientation;
+  client?: AnamClient;
+  status: string;
+  messages: Message[];
+  baseMessages: Message[];
+  muted: boolean;
+  idleVideoUrl?: string;
+  rejoins: number;
+  replied: boolean;
+  wasLive: boolean;
 }
+
+const MAX_REJOINS = 10;
+
+/** One connect attempt. Resolves on SESSION_READY, rejects if the
+ *  session closes or streaming fails before that. SDK events after
+ *  ready keep flowing to the machine through `send`. */
+async function connectOnce(
+  host: Remote<Host>, persona: PersonaRecord, shape: Orientation,
+  send: (event: CallEvent) => void,
+): Promise<string> {
+  const { sessionToken, idleVideoUrl } = await host.startSession({ persona: persona.id, orientation: shape });
+  if (idleVideoUrl) send({ type: "IDLE_VIDEO", url: idleVideoUrl });
+  const client = createClient(sessionToken);
+  send({ type: "CLIENT", client });
+  void host.log(`joining ${persona.id}`);
+  return new Promise<string>((resolve, reject) => {
+    let ready = false;
+    client.addListener(AnamEvent.SESSION_READY, (id: string) => {
+      ready = true;
+      host.sessionOpened(id);
+      void host.log(`live ${persona.id} ${id}`);
+      resolve(id);
+    });
+    client.addListener(AnamEvent.MESSAGE_HISTORY_UPDATED, (history: Message[]) =>
+      send({ type: "HISTORY", history }));
+    client.addListener(AnamEvent.MESSAGE_STREAM_EVENT_RECEIVED, () =>
+      send({ type: "PERSONA_SPEAKING" }));
+    client.addListener(AnamEvent.USER_SPEECH_STARTED, () => send({ type: "USER_STARTED" }));
+    client.addListener(AnamEvent.USER_SPEECH_ENDED, () => send({ type: "USER_ENDED" }));
+    client.addListener(AnamEvent.SERVER_WARNING, (text: string) => {
+      void host.log(`server warning: ${text}`);
+      send({ type: "WARNING", text });
+    });
+    client.addListener(AnamEvent.CONNECTION_CLOSED, (code: ConnectionClosedCode, details?: string) => {
+      void host.log(`closed ${persona.id}: ${code}${details ? ` ${details}` : ""}`);
+      if (ready) send({ type: "CLOSED", code, details });
+      else reject(new Error(`Could not connect: ${code}`));
+    });
+    client.streamToVideoElement("anam-live").catch(reject);
+  });
+}
+
+/** End whatever session the SDK still holds, then local teardown. */
+function hangUp(context: CallContext) {
+  const { client, host } = context;
+  if (!client) return;
+  const sessionId = client.getActiveSessionId();
+  void client.stopStreaming().catch(() => {});
+  if (sessionId) void host.endSession(sessionId).catch(() => {});
+}
+
+const callMachine = setup({
+  types: {} as { context: CallContext; events: CallEvent; input: { host: Remote<Host> } },
+  actors: {
+    join: fromPromise(async ({ input }: {
+      input: {
+        host: Remote<Host>; persona: PersonaRecord; shape: Orientation;
+        retries: number; send: (event: CallEvent) => void;
+      };
+    }) => pRetry(
+      () => connectOnce(input.host, input.persona, input.shape, input.send),
+      {
+        retries: input.retries,
+        minTimeout: 2000,
+        maxTimeout: 30000,
+        factor: 2,
+        onFailedAttempt: (error) => {
+          void input.host.log(`join attempt failed: ${String(error)}`);
+        },
+      },
+    )),
+  },
+  guards: {
+    // Rejoin only a live session the server closed (the cap) after
+    // the persona actually replied, bounded. Engine close before a
+    // reply is a failure, not a rejoin.
+    canRejoin: ({ context, event }) =>
+      event.type === "CLOSED" &&
+      event.code === ConnectionClosedCode.SERVER_CLOSED_CONNECTION &&
+      context.wasLive && context.replied && context.rejoins < MAX_REJOINS,
+  },
+  actions: {
+    hangUp: ({ context }) => hangUp(context),
+  },
+}).createMachine({
+  id: "call",
+  initial: "idle",
+  context: ({ input }) => ({
+    host: input.host,
+    shape: "portrait",
+    status: "Not in a call",
+    messages: [],
+    baseMessages: [],
+    muted: false,
+    rejoins: 0,
+    replied: false,
+    wasLive: false,
+  }),
+  on: {
+    CLIENT: { actions: assign({ client: ({ event }) => event.client }) },
+    IDLE_VIDEO: { actions: assign({ idleVideoUrl: ({ event }) => event.url }) },
+    HISTORY: {
+      actions: assign({
+        messages: ({ context, event }) => [...context.baseMessages, ...event.history],
+        replied: ({ context, event }) =>
+          context.replied || event.history.some((message) => message.role !== "user"),
+      }),
+    },
+    WARNING: { actions: assign({ status: ({ event }) => event.text }) },
+  },
+  states: {
+    idle: {
+      on: {
+        START: {
+          target: "joining",
+          actions: assign({
+            persona: ({ event }) => event.persona,
+            shape: ({ event }) => event.shape,
+            status: "Connecting…",
+            messages: [],
+            baseMessages: [],
+            rejoins: 0,
+            replied: false,
+            wasLive: false,
+            client: undefined,
+          }),
+        },
+      },
+    },
+    joining: {
+      invoke: {
+        src: "join",
+        input: ({ context, self }) => ({
+          host: context.host,
+          persona: context.persona!,
+          shape: context.shape,
+          retries: 0,
+          send: (event: CallEvent) => self.send(event),
+        }),
+        onDone: {
+          target: "live",
+          actions: assign({ status: "Listening", wasLive: true }),
+        },
+        onError: {
+          target: "idle",
+          actions: [
+            "hangUp",
+            assign({
+              status: ({ event }) => String((event as { error: unknown }).error),
+              client: undefined,
+            }),
+          ],
+        },
+      },
+      after: {
+        20000: {
+          target: "idle",
+          actions: ["hangUp", assign({ status: "Connect timed out", client: undefined })],
+        },
+      },
+      on: {
+        STOP: { target: "idle", actions: ["hangUp", assign({ status: "Not in a call", client: undefined })] },
+      },
+    },
+    live: {
+      entry: assign(({ context }) => ({
+        // Reapply mute to each new client; SDK state is the truth.
+        muted: context.muted && context.client
+          ? context.client.muteInputAudio().isMuted
+          : context.muted,
+      })),
+      on: {
+        PERSONA_SPEAKING: { actions: assign({ status: "Speaking", replied: true }) },
+        USER_STARTED: { actions: assign({ status: "Hearing you" }) },
+        USER_ENDED: { actions: assign({ status: "Thinking…" }) },
+        MUTE_TOGGLE: {
+          actions: assign({
+            muted: ({ context }) => {
+              if (!context.client) return context.muted;
+              return (context.muted
+                ? context.client.unmuteInputAudio()
+                : context.client.muteInputAudio()).isMuted;
+            },
+          }),
+        },
+        SEND: {
+          actions: assign({
+            status: ({ context, event }) => {
+              if (!context.client?.isStreaming()) return "Not connected";
+              try {
+                context.client.sendUserMessage(event.text);
+                return "Thinking…";
+              } catch (error) {
+                return String(error);
+              }
+            },
+          }),
+        },
+        CLOSED: [
+          {
+            guard: "canRejoin",
+            target: "rejoining",
+            actions: [
+              "hangUp",
+              assign({
+                status: "One moment…",
+                baseMessages: ({ context }) => context.messages,
+                rejoins: ({ context }) => context.rejoins + 1,
+                replied: false,
+                wasLive: false,
+                client: undefined,
+              }),
+            ],
+          },
+          {
+            target: "idle",
+            actions: [
+              "hangUp",
+              assign({
+                status: ({ context, event }) =>
+                  context.wasLive ? "Call ended" : `Could not connect: ${event.code}`,
+                client: undefined,
+              }),
+            ],
+          },
+        ],
+        STOP: { target: "idle", actions: ["hangUp", assign({ status: "Not in a call", client: undefined })] },
+      },
+    },
+    rejoining: {
+      invoke: {
+        src: "join",
+        input: ({ context, self }) => ({
+          host: context.host,
+          persona: context.persona!,
+          shape: context.shape,
+          retries: MAX_REJOINS - context.rejoins,
+          send: (event: CallEvent) => self.send(event),
+        }),
+        onDone: {
+          target: "live",
+          actions: assign({ status: "Listening", wasLive: true }),
+        },
+        onError: {
+          target: "idle",
+          actions: [
+            "hangUp",
+            assign({
+              status: ({ event }) => String((event as { error: unknown }).error),
+              client: undefined,
+            }),
+          ],
+        },
+      },
+      on: {
+        STOP: { target: "idle", actions: ["hangUp", assign({ status: "Not in a call", client: undefined })] },
+      },
+    },
+  },
+});
 
 function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
   const list = useQuery({ queryKey: ["personas"], queryFn: () => host.personas(), staleTime: Infinity });
   const agents = useQuery({ queryKey: ["agents"], queryFn: () => host.agentIds(), staleTime: Infinity });
   const personas = list.data ?? [];
-  const [chosenId, setChosenId] = useState<string | undefined>(lastPersonaId);
-  const chosen = personas.find((p) => p.id === chosenId && p.enabled)
+  const lastId = useLastPersona((state) => state.id);
+  const chooseId = useLastPersona((state) => state.choose);
+  const chosen = personas.find((p) => p.id === lastId && p.enabled)
     ?? personas.find((p) => p.enabled);
   const [editing, setEditing] = useState<{ persona?: PersonaRecord }>();
-  const [status, setStatus] = useState("Not in a call");
-  const [inCall, setInCall] = useState(false);
-  const [live, setLive] = useState(false);
-  const [muted, setMuted] = useState(false);
-  const [messages, setMessages] = useState<Message[]>([]);
   const [typed, setTyped] = useState("");
-  const [idleVideoUrl, setIdleVideoUrl] = useState<string>();
-  const client = useRef<AnamClient | undefined>(undefined);
-  const sessionId = useRef<string | undefined>(undefined);
-  const stopping = useRef(false);
-  const joining = useRef(false);
-  const generation = useRef(0);
-  const startedOnce = useRef(false);
-  const rejoinTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const shape = useSyncExternalStore(onOrientation, orientation);
+  const [state, send] = useMachine(callMachine, { input: { host } });
+  const { status, messages, muted, idleVideoUrl } = state.context;
+  const inCall = !state.matches("idle");
+  const live = state.matches("live");
 
-  const choose = (persona: PersonaRecord) => {
-    localStorage.setItem(LAST_PERSONA, JSON.stringify({ id: persona.id, label: persona.label, agentId: persona.agentId }));
-    setChosenId(persona.id);
-  };
-
-  async function join(persona: PersonaRecord, rejoins = 0): Promise<void> {
-    if (joining.current || stopping.current) return;
-    joining.current = true;
-    const mine = ++generation.current;
-    const current = () => generation.current === mine && !stopping.current;
-    try {
-      const { sessionToken, idleVideoUrl: idle } = await host.startSession({ persona: persona.id, orientation: shape });
-      if (!current()) return;
-      if (idle) setIdleVideoUrl(idle);
-      const next = createClient(sessionToken);
-      client.current = next;
-      let wasLive = false;
-      next.addListener(AnamEvent.SESSION_READY, (id: string) => {
-        if (!current()) return;
-        sessionId.current = id;
-        host.sessionOpened(id);
-        wasLive = true;
-        setLive(true);
-        setStatus("Listening");
-        void host.log(`live ${persona.id} ${id}`);
-      });
-      next.addListener(AnamEvent.MESSAGE_HISTORY_UPDATED, (history: Message[]) => { if (current()) setMessages(history); });
-      next.addListener(AnamEvent.USER_SPEECH_STARTED, () => { if (current()) setStatus("Hearing you"); });
-      next.addListener(AnamEvent.USER_SPEECH_ENDED, () => { if (current()) setStatus("Thinking…"); });
-      next.addListener(AnamEvent.SERVER_WARNING, (text: string) => {
-        if (!current()) return;
-        setStatus(text);
-        void host.log(`server warning: ${text}`);
-      });
-      next.addListener(AnamEvent.CONNECTION_CLOSED, (reason: string, details?: string) => {
-        if (!current()) return;
-        void host.log(`closed ${persona.id}: ${reason}${details ? ` ${details}` : ""}`);
-        setLive(false);
-        const ended = sessionId.current;
-        sessionId.current = undefined;
-        if (ended) void host.endSession(ended).catch(() => {});
-        // Rejoin only a session that actually went live (the cap),
-        // a few times at most, never in a tight loop.
-        if (wasLive && rejoins < 10 && reason === "CONNECTION_CLOSED_CODE_SERVER_CLOSED_CONNECTION") {
-          setStatus("One moment…");
-          rejoinTimer.current = setTimeout(() => { joining.current = false; void join(persona, rejoins + 1); }, 2000);
-        } else {
-          joining.current = false;
-          setInCall(false);
-          setStatus(wasLive ? "Call ended" : `Could not connect: ${reason}`);
-        }
-      });
-      void host.log(`joining ${persona.id}`);
-      await Promise.race([
-        next.streamToVideoElement("anam-live"),
-        new Promise((_, reject) => setTimeout(() => reject(new Error("connect timed out")), 20000)),
-      ]);
-    } catch (error) {
-      joining.current = false;
-      if (!current()) return;
-      setStatus(String(error));
-      void host.log(`call failed: ${String(error)}`);
-      setInCall(false);
-    }
-  }
-
-  async function start() {
-    if (!chosen) return;
-    stopping.current = false;
-    setInCall(true);
-    setMessages([]);
-    setStatus("Connecting…");
-    await join(chosen);
-  }
-
-  async function stop() {
-    stopping.current = true;
-    generation.current++;
-    joining.current = false;
-    clearTimeout(rejoinTimer.current);
-    setInCall(false);
-    setLive(false);
-    setStatus("Not in a call");
-    await client.current?.stopStreaming().catch(() => {});
-    if (sessionId.current) await host.endSession(sessionId.current).catch(() => {});
-    sessionId.current = undefined;
-    client.current = undefined;
-  }
-
-  useEffect(() => () => { void stop(); }, []);
+  useEffect(() => () => { send({ type: "STOP" }); }, [send]);
   useEffect(() => {
-    if (opening.startAtOnce && chosen && !startedOnce.current) { startedOnce.current = true; void start(); }
+    if (opening.startAtOnce && chosen && state.matches("idle")) {
+      send({ type: "START", persona: chosen, shape });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [opening.startAtOnce, chosen?.id]);
 
@@ -158,26 +366,24 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
         </div>
         {inCall ? (
           <div className="flex items-center gap-3">
-            <Button variant="secondary" className="rounded-full" onClick={() => {
-              const next = !muted;
-              setMuted(next);
-              if (next) client.current?.muteInputAudio(); else client.current?.unmuteInputAudio();
-            }}>{muted ? "Unmute" : "Mute"}</Button>
+            <Button variant="secondary" className="rounded-full" onClick={() => send({ type: "MUTE_TOGGLE" })}>
+              {muted ? "Unmute" : "Mute"}
+            </Button>
             <form onSubmit={(event) => {
               event.preventDefault();
-              if (typed.trim()) void client.current?.sendUserMessage(typed.trim());
+              if (typed.trim()) send({ type: "SEND", text: typed.trim() });
               setTyped("");
             }}>
               <input value={typed} onChange={(event) => setTyped(event.target.value)} placeholder="Type instead"
                 className="h-10 rounded-full border bg-transparent px-4" />
             </form>
-            <Button variant="destructive" className="rounded-full" onClick={() => void stop()}>End call</Button>
+            <Button variant="destructive" className="rounded-full" onClick={() => send({ type: "STOP" })}>End call</Button>
           </div>
         ) : (
           <>
             <nav aria-label="Personas" className="flex max-w-full items-center gap-2">
               <ToggleGroup type="single" variant="outline" size="lg" spacing={2} value={chosen?.id ?? ""}
-                onValueChange={(id) => { const persona = personas.find((p) => p.id === id); if (persona) choose(persona); }}
+                onValueChange={(id) => { if (id) chooseId(id); }}
                 className="min-w-0 overflow-x-auto">
                 {personas.map(({ id, label, enabled }) => (
                   <ToggleGroupItem key={id} value={id} className={cn(!enabled && "opacity-50")}>{label}</ToggleGroupItem>
@@ -186,13 +392,18 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
               {chosen && <Button size="icon-lg" variant="ghost" aria-label="Edit this persona" onClick={() => setEditing({ persona: chosen })}>✎</Button>}
               <Button size="icon-lg" variant="ghost" aria-label="New persona" onClick={() => setEditing({})}>+</Button>
             </nav>
-            {chosen && <Button size="lg" className="rounded-full px-8" onClick={() => void start()}>Call {chosen.label}</Button>}
+            {chosen && (
+              <Button size="lg" className="rounded-full px-8"
+                onClick={() => send({ type: "START", persona: chosen, shape })}>
+                Call {chosen.label}
+              </Button>
+            )}
           </>
         )}
       </footer>
       <PersonaSheet open={!!editing} onClose={() => setEditing(undefined)} host={host} agentIds={agents.data ?? []}
         persona={editing?.persona}
-        onSaved={(saved) => { setEditing(undefined); choose(saved); void list.refetch(); }} />
+        onSaved={(saved) => { setEditing(undefined); chooseId(saved.id); void list.refetch(); }} />
     </div>
   );
 }

@@ -1,6 +1,5 @@
 @import "tailwindcss" source(none);
 @import "tw-shimmer";
-@import "@assistant-ui/react-markdown/styles/dot.css";
 @source ".";
 /* This page is always dark, whatever the device prefers. */
 @custom-variant dark (&:where(:root *));
