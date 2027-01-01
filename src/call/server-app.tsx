@@ -38,6 +38,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
   const client = useRef<AnamClient | undefined>(undefined);
   const sessionId = useRef<string | undefined>(undefined);
   const stopping = useRef(false);
+  const wasLive = useRef(false);
   const shape = useSyncExternalStore(onOrientation, orientation);
 
   const choose = (persona: PersonaRecord) => {
@@ -53,6 +54,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
     next.addListener(AnamEvent.SESSION_READY, (id: string) => {
       sessionId.current = id;
       host.sessionOpened(id);
+      wasLive.current = true;
       setLive(true);
       setStatus("Listening");
     });
@@ -65,12 +67,15 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
       sessionId.current = undefined;
       // A session cap is not the end of the call: rejoin on a fresh
       // session. The agent session behind it never changed.
-      if (!stopping.current) {
+      if (!stopping.current && wasLive.current) {
         setStatus("One moment…");
         void join(persona).catch((error) => { setStatus(String(error)); setInCall(false); });
       }
     });
+    next.addListener(AnamEvent.SERVER_WARNING, (text: string) => { setStatus(text); void host.log(`server warning: ${text}`); });
+    void host.log(`joining ${persona.id}`);
     await next.streamToVideoElement("anam-live");
+    void host.log(`streaming ${persona.id}`);
   }
 
   async function start() {
@@ -80,7 +85,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
     setMessages([]);
     setStatus("Connecting…");
     try { await join(chosen); }
-    catch (error) { setStatus(String(error)); setInCall(false); }
+    catch (error) { setStatus(String(error)); void host.log(`call failed: ${String(error)}`); setInCall(false); }
   }
 
   async function stop() {
@@ -89,6 +94,8 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
     setLive(false);
     setStatus("Not in a call");
     await client.current?.stopStreaming().catch(() => {});
+    if (sessionId.current) await host.endSession(sessionId.current).catch(() => {});
+    sessionId.current = undefined;
     client.current = undefined;
   }
 
