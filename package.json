@@ -1,6 +1,6 @@
 {
   "name": "openclaw-plugin-anam-avatar",
-  "version": "0.12.0-70f7892",
+  "version": "0.12.1-96e8f5b",
   "type": "module",
   "license": "MIT",
   "private": true,
@@ -8,7 +8,7 @@
     "build": "node scripts/stamp-version.mjs && npm run check && npm run build:call && openclaw plugins build && npm run validate && node scripts/check-build.mjs",
     "validate": "openclaw plugins validate --json",
     "pack": "openclaw plugins pack --json",
-    "test": "npm run check",
+    "test": "npm run check && playwright test",
     "build:call": "esbuild src/call/main.tsx --bundle --minify --format=iife --tsconfig=src/call/tsconfig.json --loader:.css=empty --define:process.env.NODE_ENV='\"production\"' --outfile=dist/call/main.js && tailwindcss -i src/call/styles.css -o dist/call/main.css --minify",
     "check": "tsc -p tsconfig.json && tsc -p src/call/tsconfig.json"
   },
