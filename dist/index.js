@@ -330,6 +330,10 @@ const plugin = defineFeaturePlugin({
                     void cacheIdleVideo(input.persona, idleVideoUrl);
                 return { sessionToken, ...(idleVideoUrl ? { idleVideoUrl } : {}), ...(faceState ? { faceState } : {}) };
             },
+            async kill_sessions() {
+                const answer = await askSupply("POST", "/sessions/kill", {});
+                return { killed: answer.killed, still_live: answer.still_live };
+            },
             async end_session({ sessionId }) {
                 const { ended } = await askSupply("POST", "/session/end", { sessionId });
                 return { ended };
