@@ -45,6 +45,12 @@ export const contract = defineFeatureContract({
       ),
       output: Type.Object({ ended: Type.Boolean() }),
     },
+    kill_sessions: {
+      kind: "action",
+      description: "Stop every live Anam session on every pool account.",
+      input: Type.Object({}, { additionalProperties: false }),
+      output: Type.Object({ killed: Type.Number(), still_live: Type.Number() }),
+    },
     handover: {
       kind: "action",
       description: "Write the video-call record into the session: a start marker when the call connects, and duration and reason when it ends.",
