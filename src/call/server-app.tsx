@@ -38,6 +38,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
   const client = useRef<AnamClient | undefined>(undefined);
   const sessionId = useRef<string | undefined>(undefined);
   const stopping = useRef(false);
+  const wasLive = useRef(false);
   const shape = useSyncExternalStore(onOrientation, orientation);
 
   const choose = (persona: PersonaRecord) => {
@@ -53,6 +54,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
     next.addListener(AnamEvent.SESSION_READY, (id: string) => {
       sessionId.current = id;
       host.sessionOpened(id);
+      wasLive.current = true;
       setLive(true);
       setStatus("Listening");
     });
@@ -65,7 +67,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
       sessionId.current = undefined;
       // A session cap is not the end of the call: rejoin on a fresh
       // session. The agent session behind it never changed.
-      if (!stopping.current) {
+      if (!stopping.current && wasLive.current) {
         setStatus("One moment…");
         void join(persona).catch((error) => { setStatus(String(error)); setInCall(false); });
       }
@@ -92,6 +94,8 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
     setLive(false);
     setStatus("Not in a call");
     await client.current?.stopStreaming().catch(() => {});
+    if (sessionId.current) await host.endSession(sessionId.current).catch(() => {});
+    sessionId.current = undefined;
     client.current = undefined;
   }
 
