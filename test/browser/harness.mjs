@@ -65,7 +65,7 @@ plugin.activate({
 });
 </script>`;
 
-/** Answers the SDK's offer with a picture and a tone, and reports what it heard. */
+/** Answers the SDK's offer with a picture and a tone, and reports what each side says. */
 export class FakeAnam {
   /** Takes the place of every host but this machine, so no test can reach the real Anam. */
   async replace(context) {
@@ -90,9 +90,9 @@ export class FakeAnam {
     });
   }
 
-  hears(text) {
+  says(role, text, { id = crypto.randomUUID(), end = true } = {}) {
     return this.peer.evaluate((data) => window.tell("speechText", data),
-      { message_id: crypto.randomUUID(), content_index: 0, content: text, role: "user", end_of_speech: true, interrupted: false });
+      { message_id: id, content_index: 0, content: text, role, end_of_speech: end, interrupted: false });
   }
 }
 

@@ -1,5 +1,5 @@
 // Server-side brain: Anam runs the conversation. This page is a
-// front end only — persona picker, video, microphone, transcript,
+// front end only — persona picker, video, microphone, captions,
 // typed input, and rejoining when a session hits its cap.
 //
 // Connect is Anam's documented SDK setup: session token minted
@@ -9,8 +9,8 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import {
-  AnamEvent, ConnectionClosedCode, createClient,
-  type AnamClient, type Message,
+  AnamEvent, ConnectionClosedCode, createClient, MessageRole,
+  type AnamClient,
 } from "@anam-ai/js-sdk";
 import type { Remote } from "comlink";
 import { cn } from "cn";
@@ -24,6 +24,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { Host, Opening, Orientation } from "../host.js";
 import type { PersonaRecord } from "../personas.js";
 import { VERSION } from "../version.js";
+import { Captions, CaptionsToggle } from "./captions.js";
 import { PersonaSheet } from "./persona-form.js";
 import { PictureBox, onOrientation, orientation } from "./picture-box.js";
 
@@ -39,7 +40,6 @@ type CallEvent =
   | { type: "STOP" }
   | { type: "CLIENT"; client: AnamClient }
   | { type: "IDLE_VIDEO"; url: string }
-  | { type: "HISTORY"; history: Message[] }
   | { type: "PERSONA_SPEAKING" }
   | { type: "USER_STARTED" }
   | { type: "USER_ENDED" }
@@ -54,8 +54,6 @@ interface CallContext {
   shape: Orientation;
   client?: AnamClient;
   status: string;
-  messages: Message[];
-  baseMessages: Message[];
   muted: boolean;
   idleVideoUrl?: string;
   rejoins: number;
@@ -85,10 +83,9 @@ async function connectOnce(
       void host.log(`live ${persona.id} ${id}`);
       resolve(id);
     });
-    client.addListener(AnamEvent.MESSAGE_HISTORY_UPDATED, (history: Message[]) =>
-      send({ type: "HISTORY", history }));
-    client.addListener(AnamEvent.MESSAGE_STREAM_EVENT_RECEIVED, () =>
-      send({ type: "PERSONA_SPEAKING" }));
+    client.addListener(AnamEvent.MESSAGE_STREAM_EVENT_RECEIVED, ({ role }) => {
+      if (role === MessageRole.PERSONA) send({ type: "PERSONA_SPEAKING" });
+    });
     client.addListener(AnamEvent.USER_SPEECH_STARTED, () => send({ type: "USER_STARTED" }));
     client.addListener(AnamEvent.USER_SPEECH_ENDED, () => send({ type: "USER_ENDED" }));
     client.addListener(AnamEvent.SERVER_WARNING, (text: string) => {
@@ -153,8 +150,6 @@ const callMachine = setup({
     host: input.host,
     shape: "portrait",
     status: "Not in a call",
-    messages: [],
-    baseMessages: [],
     muted: false,
     rejoins: 0,
     replied: false,
@@ -163,13 +158,6 @@ const callMachine = setup({
   on: {
     CLIENT: { actions: assign({ client: ({ event }) => event.client }) },
     IDLE_VIDEO: { actions: assign({ idleVideoUrl: ({ event }) => event.url }) },
-    HISTORY: {
-      actions: assign({
-        messages: ({ context, event }) => [...context.baseMessages, ...event.history],
-        replied: ({ context, event }) =>
-          context.replied || event.history.some((message) => message.role !== "user"),
-      }),
-    },
     WARNING: { actions: assign({ status: ({ event }) => event.text }) },
   },
   states: {
@@ -181,8 +169,6 @@ const callMachine = setup({
             persona: ({ event }) => event.persona,
             shape: ({ event }) => event.shape,
             status: "Connecting…",
-            messages: [],
-            baseMessages: [],
             rejoins: 0,
             replied: false,
             wasLive: false,
@@ -268,7 +254,6 @@ const callMachine = setup({
               "hangUp",
               assign({
                 status: "One moment…",
-                baseMessages: ({ context }) => context.messages,
                 rejoins: ({ context }) => context.rejoins + 1,
                 replied: false,
                 wasLive: false,
@@ -335,7 +320,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
   const [typed, setTyped] = useState("");
   const shape = useSyncExternalStore(onOrientation, orientation);
   const [state, send] = useMachine(callMachine, { input: { host } });
-  const { status, messages, muted, idleVideoUrl } = state.context;
+  const { status, client, muted, idleVideoUrl } = state.context;
   const inCall = !state.matches("idle");
   const live = state.matches("live");
 
@@ -351,16 +336,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-0 flex-1 justify-center p-2">
         <PictureBox shape={shape} inCall={inCall} live={live} idleVideoUrl={idleVideoUrl}>
-          {inCall && messages.length > 0 && (
-            // Reversed, the browser keeps the newest line in view.
-            <div className="absolute inset-x-0 bottom-0 flex max-h-2/5 flex-col-reverse overflow-y-auto bg-black/50 px-4 py-2 text-sm text-white">
-              <div>
-                {messages.map((message, index) => (
-                  <p key={index} className={cn("py-1", message.role === "user" ? "text-right" : "")}>{message.content}</p>
-                ))}
-              </div>
-            </div>
-          )}
+          <Captions client={client} />
         </PictureBox>
       </div>
       <footer className="flex shrink-0 flex-col items-center gap-3 px-3 pt-1 pb-4">
@@ -369,17 +345,18 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
           <p role="status" className="text-sm text-muted-foreground">{status}</p>
         </div>
         {inCall ? (
-          <div className="flex items-center gap-3">
+          <div className="flex w-full max-w-lg items-center gap-2">
             <Button variant="secondary" className="rounded-full" onClick={() => send({ type: "MUTE_TOGGLE" })}>
               {muted ? "Unmute" : "Mute"}
             </Button>
-            <form onSubmit={(event) => {
+            <CaptionsToggle />
+            <form className="min-w-0 flex-1" onSubmit={(event) => {
               event.preventDefault();
               if (typed.trim()) send({ type: "SEND", text: typed.trim() });
               setTyped("");
             }}>
               <input value={typed} onChange={(event) => setTyped(event.target.value)} placeholder="Type instead"
-                className="h-10 rounded-full border bg-transparent px-4" />
+                className="h-10 w-full rounded-full border bg-transparent px-4" />
             </form>
             <Button variant="destructive" className="rounded-full" onClick={() => send({ type: "STOP" })}>End call</Button>
           </div>
