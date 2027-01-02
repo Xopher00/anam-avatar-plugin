@@ -317,6 +317,8 @@ const callMachine = setup({
   },
 });
 
+const scrollToIt = (item: HTMLElement | null) => item?.scrollIntoView({ block: "nearest", inline: "center" });
+
 function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
   const list = useQuery({ queryKey: ["personas"], queryFn: () => host.personas(), staleTime: Infinity });
   const agents = useQuery({ queryKey: ["agents"], queryFn: () => host.agentIds(), staleTime: Infinity });
@@ -328,8 +330,11 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
   const chatAgent = /^agent:([^:]+):/.exec(opening.chatKey ?? "")?.[1];
   const [picked, setPicked] = useState<string>();
   const pick = (id: string) => { setPicked(id); chooseId(id); };
-  const ofChat = callable.find((p) => p.agentId === chatAgent);
-  const chosen = callable.find((p) => p.id === picked) ?? ofChat ?? callable.find((p) => p.id === lastId) ?? callable[0];
+  const ofChat = callable.find((p) => p.agentId === chatAgent) ?? personas.find((p) => p.agentId === chatAgent);
+  // Not somebody else's face instead: that would call another agent from this chat.
+  const faceless = !!chatAgent && list.isSuccess && !ofChat;
+  const chosen = personas.find((p) => p.id === picked) ?? ofChat
+    ?? (faceless ? undefined : callable.find((p) => p.id === lastId) ?? callable[0] ?? personas[0]);
   const [editing, setEditing] = useState<{ persona?: PersonaRecord }>();
   const [typed, setTyped] = useState("");
   const shape = useSyncExternalStore(onOrientation, orientation);
@@ -345,9 +350,15 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
     if (!wanted.current || !list.isSuccess) return;
     wanted.current = false;
     const persona = chatAgent ? ofChat : chosen;
-    if (persona) send({ type: "START", persona, shape });
+    if (persona?.enabled) send({ type: "START", persona, shape });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [list.isSuccess]);
+
+  const notice = list.isPending ? "Loading the faces…"
+    : list.isLoadingError ? `The faces could not be loaded. ${list.error.message}`
+    : !personas.length ? "There are no faces yet. Add one with +."
+    : chosen ? (chosen.enabled ? undefined : `${chosen.label} is switched off. Press ✎ and turn on “Can be called”.`)
+    : `The agent ${chatAgent} has no face yet. Add one with +, or pick another agent's.`;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -381,19 +392,22 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
           </div>
         ) : (
           <>
+            {chosen && <p className="-mt-3 text-xs text-muted-foreground">Answered by the agent {chosen.agentId}</p>}
+            {notice && <p className="text-center text-sm">{notice}</p>}
+            {list.isLoadingError && <Button variant="secondary" onClick={() => void list.refetch()}>Try again</Button>}
             <nav aria-label="Personas" className="flex max-w-full items-center gap-2">
               <ToggleGroup type="single" variant="outline" size="lg" spacing={2} value={chosen?.id ?? ""}
                 onValueChange={(id) => { if (id) pick(id); }}
                 className="min-w-0 overflow-x-auto">
                 {personas.map(({ id, label, enabled }) => (
-                  <ToggleGroupItem key={id} value={id} className={cn(!enabled && "opacity-50")}>{label}</ToggleGroupItem>
+                  <ToggleGroupItem key={id} value={id} ref={id === chosen?.id ? scrollToIt : undefined} className={cn(!enabled && "opacity-50")}>{label}</ToggleGroupItem>
                 ))}
               </ToggleGroup>
               {chosen && <Button size="icon-lg" variant="ghost" aria-label="Edit this persona" onClick={() => setEditing({ persona: chosen })}>✎</Button>}
               <Button size="icon-lg" variant="ghost" aria-label="New persona" onClick={() => setEditing({})}>+</Button>
             </nav>
             {chosen && (
-              <Button size="lg" className="rounded-full px-8"
+              <Button size="lg" className="rounded-full px-8" disabled={!chosen.enabled}
                 onClick={() => send({ type: "START", persona: chosen, shape })}>
                 Call {chosen.label}
               </Button>
@@ -402,7 +416,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
         )}
       </footer>
       <PersonaSheet open={!!editing} onClose={() => setEditing(undefined)} host={host} agentIds={agents.data ?? []}
-        persona={editing?.persona}
+        persona={editing?.persona} newFor={faceless ? chatAgent : undefined}
         onSaved={(saved) => { setEditing(undefined); pick(saved.id); void list.refetch(); }} />
     </div>
   );

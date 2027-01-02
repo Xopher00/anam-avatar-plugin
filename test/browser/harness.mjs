@@ -31,7 +31,8 @@ const PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content
 import plugin from "/panel.js";
 const fromHeader = location.hash === "#header";
 const answers = {
-  personas: () => ({ personas: [["other", "Other"], ["main", "Main"]].map(([id, label]) => ({ id, label, agentId: id, enabled: true, locked: false })) }),
+  personas: () => ({ personas: [["other", "Other"], ["off", "Switched off"], ["long", "A rather long name"], ["main", "Main"]]
+    .map(([id, label]) => ({ id, label, agentId: id, enabled: id !== "off", locked: false })) }),
   kill_sessions: () => ({ killed: 0, still_live: 0 }),
   start_session: () => ({ sessionToken: "${token}" }),
   end_session: () => ({ ended: true }),
@@ -44,7 +45,7 @@ const host = {
   agents: { rows: [{ id: "main" }], refresh: async () => {} },
   onEvent: () => () => {},
 };
-const pages = {}, chat = { sessionKey: "agent:main:chat" };
+const pages = {}, chat = { sessionKey: location.hash === "#faceless" ? "agent:nobody:chat" : "agent:main:chat" };
 plugin.activate({
   ...host,
   navigation: { openPage: ({ id, params }) => pages[id].mount(document.body, { host, props: params }) },
@@ -54,7 +55,7 @@ plugin.activate({
     registerWidget(widget) { if (location.hash === "#widget") widget.mount(document.body, { host, props: chat }); },
     registerPage(page) {
       pages[page.id] = page;
-      if (!location.hash) page.mount(document.body, { host, props: chat });
+      if (!location.hash || location.hash === "#faceless") page.mount(document.body, { host, props: chat });
     },
     registerAction(action) {
       if (!fromHeader) return;
