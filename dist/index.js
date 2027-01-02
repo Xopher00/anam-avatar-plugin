@@ -214,6 +214,10 @@ const TurnBody = Type.Object({
     text: Type.String(),
 });
 function registerLlmRoute(api) {
+    // One live turn per chat. Anam drops a request when the owner speaks
+    // again and only the newest sentence counts, so a new turn aborts the
+    // one before it instead of queueing behind an answer nobody will hear.
+    const liveTurns = new Map();
     api.registerHttpRoute({
         path: "/plugins/anam-avatar/llm",
         match: "exact",
@@ -254,6 +258,8 @@ function registerLlmRoute(api) {
                 agentId: body.agentId, sessionKey: body.sessionKey,
             }).catch(() => undefined);
             const abort = new AbortController();
+            liveTurns.get(body.sessionKey)?.abort();
+            liveTurns.set(body.sessionKey, abort);
             // Not on `req`: its "close" has passed once the body is read. A turn that goes on
             // after an interruption holds its chat, and every later question waits behind it.
             res.on("close", () => { if (!res.writableFinished)
@@ -308,9 +314,14 @@ function registerLlmRoute(api) {
                 }
             }
             catch (error) {
-                if (!started)
+                if (!started && !abort.signal.aborted)
                     return fail(502, `agent turn failed: ${error instanceof Error ? error.message : String(error)}`);
-                console.warn(`anam-avatar: turn stream ended early: ${String(error)}`);
+                if (!abort.signal.aborted)
+                    console.warn(`anam-avatar: turn stream ended early: ${String(error)}`);
+            }
+            finally {
+                if (liveTurns.get(body.sessionKey) === abort)
+                    liveTurns.delete(body.sessionKey);
             }
             chunk("", "stop");
             res.write("data: [DONE]\n\n");

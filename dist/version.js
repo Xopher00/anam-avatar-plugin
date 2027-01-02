@@ -1,3 +1,3 @@
 // Part of the call page's address, so a browser cannot pair this panel
 // with a leftover page. The build takes it from package.json.
-export const VERSION = "0.15.2-bd8eda1";
+export const VERSION = "0.15.3-49b7e31";
