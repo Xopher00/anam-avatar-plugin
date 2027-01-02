@@ -13,6 +13,8 @@ export const PersonaRecord = Type.Object({
     locked: Type.Boolean(),
     faceState: Type.Optional(Type.String()),
 });
+/** An agent puts it on a chat's dashboard as `anam-avatar:call`. */
+export const CALL_WIDGET = "call";
 // Words and answers are not here: the call page uses OpenClaw's own chat
 // for them, so text, voice and face are one conversation.
 export const contract = defineFeatureContract({

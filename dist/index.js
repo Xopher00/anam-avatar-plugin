@@ -11,7 +11,7 @@ import { Value } from "typebox/value";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { readJsonBodyWithLimit } from "openclaw/plugin-sdk/webhook-request-guards";
 import { isSilentReplyText } from "openclaw/plugin-sdk/reply-runtime";
-import { contract } from "./contract.js";
+import { CALL_WIDGET, contract } from "./contract.js";
 import { SAVE_PERSONA, fromSupply, toSupply } from "./personas.js";
 import { VERSION } from "./version.js";
 // Not closed: the gateway refuses to load a plugin when its settings hold an unknown name.
@@ -325,6 +325,14 @@ const plugin = defineFeaturePlugin({
             {});
         registerCallPage(api);
         registerLlmRoute(api);
+        api.session.controls.registerControlUiDescriptor({
+            surface: "widget",
+            id: CALL_WIDGET,
+            label: "Video call",
+            description: "A video call with this chat's agent.",
+            icon: "video",
+            requiredScopes: ["operator.write"],
+        });
         const askSupply = async (method, path, body) => {
             const supplyUrl = config.supplyUrl ?? process.env.ANAM_SUPPLY_URL;
             if (!supplyUrl)
