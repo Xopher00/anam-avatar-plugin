@@ -70,12 +70,11 @@ const MAX_REJOINS = 10;
  *  ready keep flowing to the machine through `send`. */
 async function connectOnce(
   host: Remote<Host>, persona: PersonaRecord, shape: Orientation,
-  send: (event: CallEvent) => void, microphone: boolean,
+  send: (event: CallEvent) => void,
 ): Promise<string> {
   const { sessionToken, idleVideoUrl } = await host.startSession({ persona: persona.id, orientation: shape });
   if (idleVideoUrl) send({ type: "IDLE_VIDEO", url: idleVideoUrl });
-  const client = createClient(sessionToken, { disableInputAudio: !microphone });
-  send({ type: "MICROPHONE", microphone });
+  const client = createClient(sessionToken);
   send({ type: "CLIENT", client });
   void host.log(`joining ${persona.id}`);
   return new Promise<string>((resolve, reject) => {
@@ -89,6 +88,11 @@ async function connectOnce(
     client.addListener(AnamEvent.MESSAGE_STREAM_EVENT_RECEIVED, ({ role }) => {
       if (role === MessageRole.PERSONA) send({ type: "PERSONA_SPEAKING" });
     });
+    client.addListener(AnamEvent.MIC_PERMISSION_GRANTED, () => send({ type: "MICROPHONE", microphone: true }));
+    client.addListener(AnamEvent.MIC_PERMISSION_DENIED, (reason: string) => {
+      void host.log(`no microphone: ${reason}`);
+      send({ type: "MICROPHONE", microphone: false });
+    });
     client.addListener(AnamEvent.USER_SPEECH_STARTED, () => send({ type: "USER_STARTED" }));
     client.addListener(AnamEvent.USER_SPEECH_ENDED, () => send({ type: "USER_ENDED" }));
     client.addListener(AnamEvent.SERVER_WARNING, (text: string) => {
@@ -98,18 +102,11 @@ async function connectOnce(
     client.addListener(AnamEvent.CONNECTION_CLOSED, (code: ConnectionClosedCode, details?: string) => {
       void host.log(`closed ${persona.id}: ${code}${details ? ` ${details}` : ""}`);
       if (ready) send({ type: "CLOSED", code, details });
-      else reject(new Error(`Could not connect: ${code}`, { cause: code }));
+      else reject(new Error(`Could not connect: ${code}`));
     });
     client.streamToVideoElement("anam-live").catch(reject);
   });
 }
-
-// Anam's SDK closes the whole session when the microphone is refused.
-const connect = (...call: [Remote<Host>, PersonaRecord, Orientation, (event: CallEvent) => void]) =>
-  connectOnce(...call, true).catch((error: Error) => {
-    if (error.cause !== ConnectionClosedCode.MICROPHONE_PERMISSION_DENIED) throw error;
-    return connectOnce(...call, false);
-  });
 
 /** End whatever session the SDK still holds, then local teardown. */
 function hangUp(context: CallContext) {
@@ -129,7 +126,7 @@ const callMachine = setup({
         retries: number; send: (event: CallEvent) => void;
       };
     }) => pRetry(
-      () => connect(input.host, input.persona, input.shape, input.send),
+      () => connectOnce(input.host, input.persona, input.shape, input.send),
       {
         retries: input.retries,
         minTimeout: 2000,
