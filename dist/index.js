@@ -379,6 +379,7 @@ const plugin = defineFeaturePlugin({
                 };
             },
             async start_session(input) {
+                // The whole input goes to supply's /session, which takes an optional sessionKey.
                 const answer = await askSupply("POST", "/session", input);
                 const { sessionToken, idleVideoUrl, faceState } = answer;
                 // Cache while the mint is fresh: the call plays the live URL, later views of

@@ -26,6 +26,8 @@ export const contract = defineFeatureContract({
             input: Type.Object({
                 persona: Type.String({ minLength: 1, maxLength: 128 }),
                 orientation: Type.Union([Type.Literal("portrait"), Type.Literal("landscape")]),
+                /** The chat's key when the call was opened from one, so turns answer there. */
+                sessionKey: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
             }, { additionalProperties: false }),
             output: Type.Object({
                 sessionToken: Type.String(),
