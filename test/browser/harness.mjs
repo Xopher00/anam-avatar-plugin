@@ -59,10 +59,10 @@ plugin.activate({
     registerWidget(widget) { if (view() === "widget") widget.mount(document.body, { host, props: chat }); },
     registerPage(page) {
       pages[page.id] = page;
-      // The sidebar page opens with no chat at all: only the widget and
-      // faceless views carry a chat key.
-      if (!view()) page.mount(document.body, { host, props: {} });
-      else page.mount(document.body, { host, props: chat });
+      // "#sidebar" is the sidebar page with no chat at all; "" is a chat
+      // view. In "#widget" and "#header" the page mounts itself.
+      if (view() === "sidebar") page.mount(document.body, { host, props: {} });
+      else if (!view() || view() === "faceless") page.mount(document.body, { host, props: chat });
     },
     registerAction(action) {
       if (!fromHeader) return;

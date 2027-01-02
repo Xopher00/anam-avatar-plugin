@@ -79,11 +79,11 @@ test("a call from a chat mints its session with the chat's key, and the sidebar 
     return starts.length ? { persona: starts.at(-1).persona, sessionKey: starts.at(-1).sessionKey } : null;
   });
   // The sidebar page has no chat: minting must send no sessionKey.
-  await call.open();
+  await call.open("sidebar");
   const base = call.page.url().replace(/\/#?$/, "");
-  await call.frame.getByRole("button", { name: "Call Main" }).click();
+  await call.frame.getByRole("button", { name: "Call Other" }).click();
   await expect(call.status).toHaveText("Listening", { timeout: 10_000 });
-  await expect.poll(lastStart, { timeout: 5_000 }).toEqual({ persona: "main" });
+  await expect.poll(lastStart, { timeout: 5_000 }).toEqual({ persona: "other" });
 
   // From a chat view: turns answer in the chat it was opened from.
   await call.page.goto(`${base}/#widget`);
@@ -98,7 +98,7 @@ test("a call from a chat mints its session with the chat's key, and the sidebar 
   await expect.poll(lastStart, { timeout: 5_000 }).toEqual({ persona: "main", sessionKey: "agent:main:chat" });
 
   // Another agent's face on this page never takes the chat's key.
-  await call.page.goto(base);
+  await call.page.goto(`${base}/#widget`);
   await call.frame.getByRole("button", { name: "Other", exact: true }).click();
   await call.frame.getByRole("button", { name: "Call Other" }).click();
   await expect(call.status).toHaveText("Listening", { timeout: 15_000 });
