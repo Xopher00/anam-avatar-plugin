@@ -101,7 +101,7 @@ function fillScreen(frame: HTMLIFrameElement, fill: boolean) {
   if (fill) {
     frame.popover = "manual";
     frame.showPopover();
-    Object.assign(frame.style, { inset: "0", width: "100vw", height: "100dvh", maxWidth: "none", maxHeight: "none", borderRadius: "0" });
+    Object.assign(frame.style, { inset: "0", padding: "0", width: "100vw", height: "100dvh", maxWidth: "none", maxHeight: "none", borderRadius: "0" });
   } else {
     frame.removeAttribute("popover");
     frame.style.cssText = FRAME_STYLE;
