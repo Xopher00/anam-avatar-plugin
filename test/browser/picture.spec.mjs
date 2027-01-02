@@ -71,3 +71,36 @@ test("a call from a chat's header plays too, after the one tap that opened it", 
   await expect(call.status).toHaveText("Listening", { timeout: 10_000 });
   await expect.poll(call.plays, { timeout: 5_000 }).toBe(true);
 });
+
+test("a call from a chat mints its session with the chat's key, and the sidebar page without one", async ({ call }) => {
+  // Only the key matters here; the shape depends on the device.
+  const lastStart = () => call.page.evaluate(() => {
+    const starts = window.__starts ?? [];
+    return starts.length ? { persona: starts.at(-1).persona, sessionKey: starts.at(-1).sessionKey } : null;
+  });
+  // The sidebar page has no chat: minting must send no sessionKey.
+  await call.open();
+  const base = call.page.url().replace(/\/#?$/, "");
+  await call.frame.getByRole("button", { name: "Call Main" }).click();
+  await expect(call.status).toHaveText("Listening", { timeout: 10_000 });
+  await expect.poll(lastStart, { timeout: 5_000 }).toEqual({ persona: "main" });
+
+  // From a chat view: turns answer in the chat it was opened from.
+  await call.page.goto(`${base}/#widget`);
+  await call.frame.getByRole("button", { name: "Call Main" }).click();
+  await expect(call.status).toHaveText("Listening", { timeout: 15_000 });
+  await expect.poll(lastStart, { timeout: 5_000 }).toEqual({ persona: "main", sessionKey: "agent:main:chat" });
+
+  // Through the header's one tap: the key travels with the chat.
+  await call.page.goto(`${base}/#header`);
+  await call.page.getByRole("button", { name: "Video call" }).click();
+  await expect(call.status).toHaveText("Listening", { timeout: 15_000 });
+  await expect.poll(lastStart, { timeout: 5_000 }).toEqual({ persona: "main", sessionKey: "agent:main:chat" });
+
+  // Another agent's face on this page never takes the chat's key.
+  await call.page.goto(base);
+  await call.frame.getByRole("button", { name: "Other", exact: true }).click();
+  await call.frame.getByRole("button", { name: "Call Other" }).click();
+  await expect(call.status).toHaveText("Listening", { timeout: 15_000 });
+  await expect.poll(lastStart, { timeout: 5_000 }).toEqual({ persona: "other" });
+});

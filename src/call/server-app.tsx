@@ -52,6 +52,8 @@ type CallEvent =
 
 interface CallContext {
   host: Remote<Host>;
+  /** The chat's key when the call was opened from a chat; undefined on the sidebar page. */
+  sessionKey?: string;
   persona?: PersonaRecord;
   shape: Orientation;
   client?: AnamClient;
@@ -70,10 +72,12 @@ const MAX_REJOINS = 10;
  *  session closes or streaming fails before that. SDK events after
  *  ready keep flowing to the machine through `send`. */
 async function connectOnce(
-  host: Remote<Host>, persona: PersonaRecord, shape: Orientation,
+  host: Remote<Host>, persona: PersonaRecord, shape: Orientation, sessionKey: string | undefined,
   send: (event: CallEvent) => void,
 ): Promise<string> {
-  const { sessionToken, idleVideoUrl } = await host.startSession({ persona: persona.id, orientation: shape });
+  const { sessionToken, idleVideoUrl } = await host.startSession({
+    persona: persona.id, orientation: shape, ...(sessionKey ? { sessionKey } : {}),
+  });
   if (idleVideoUrl) send({ type: "IDLE_VIDEO", url: idleVideoUrl });
   const client = createClient(sessionToken);
   send({ type: "CLIENT", client });
@@ -119,15 +123,15 @@ function hangUp(context: CallContext) {
 }
 
 const callMachine = setup({
-  types: {} as { context: CallContext; events: CallEvent; input: { host: Remote<Host> } },
+  types: {} as { context: CallContext; events: CallEvent; input: { host: Remote<Host>; sessionKey?: string } },
   actors: {
     join: fromPromise(async ({ input }: {
       input: {
-        host: Remote<Host>; persona: PersonaRecord; shape: Orientation;
+        host: Remote<Host>; persona: PersonaRecord; shape: Orientation; sessionKey: string | undefined;
         retries: number; send: (event: CallEvent) => void;
       };
     }) => pRetry(
-      () => connectOnce(input.host, input.persona, input.shape, input.send),
+      () => connectOnce(input.host, input.persona, input.shape, input.sessionKey, input.send),
       {
         retries: input.retries,
         minTimeout: 2000,
@@ -156,6 +160,7 @@ const callMachine = setup({
   initial: "idle",
   context: ({ input }) => ({
     host: input.host,
+    sessionKey: input.sessionKey,
     shape: "portrait",
     status: "Not in a call",
     microphone: true,
@@ -195,6 +200,7 @@ const callMachine = setup({
           host: context.host,
           persona: context.persona!,
           shape: context.shape,
+          sessionKey: context.sessionKey,
           retries: 0,
           send: (event: CallEvent) => self.send(event),
         }),
@@ -294,6 +300,7 @@ const callMachine = setup({
           host: context.host,
           persona: context.persona!,
           shape: context.shape,
+          sessionKey: context.sessionKey,
           retries: MAX_REJOINS - context.rejoins,
           send: (event: CallEvent) => self.send(event),
         }),
@@ -340,7 +347,9 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
   const [editing, setEditing] = useState<{ persona?: PersonaRecord }>();
   const [typed, setTyped] = useState("");
   const shape = useSyncExternalStore(onOrientation, orientation);
-  const [state, send] = useMachine(callMachine, { input: { host } });
+  // In a chat, only that chat's own agent answers it; the sidebar page has no chat.
+  const sessionKey = chatAgent && chosen?.agentId === chatAgent ? opening.chatKey : undefined;
+  const [state, send] = useMachine(callMachine, { input: { host, sessionKey } });
   const { status, client, microphone, muted, idleVideoUrl } = state.context;
   const inCall = !state.matches("idle");
   const live = state.matches("live");
