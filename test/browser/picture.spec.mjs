@@ -21,8 +21,9 @@ test("the live picture plays with sound, and words appear over it for a few seco
   await expect.poll(() => inside("What is the weather like")).toBe(true);
   await call.page.screenshot({ path: info.outputPath("call.png") });
   expect(await picture.boundingBox()).toEqual(before);
-  for (const name of ["Mute", "End call"]) await expect(call.frame.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
+  for (const name of ["Mute my microphone", "End call"]) await expect(call.frame.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
   await expect(call.frame.getByText("about ten degrees")).toHaveCount(0, { timeout: 7_000 });
+  await expect(call.frame.locator("media-mute-button")).toHaveCSS("opacity", "1");
 
   await call.frame.getByRole("button", { name: "Captions" }).click();
   await call.anam.says("persona", "Nobody sees this.");
@@ -47,7 +48,9 @@ test("the dashboard widget calls the chat's own agent, also where the microphone
 });
 
 test("the chosen face is in view, and one that is switched off can be picked and edited", async ({ call }) => {
+  const preview = call.page.waitForRequest(/\/call\/face\/main\.mp4$/);
   await call.open();
+  await preview;
   await expect(call.frame.getByText("Main", { exact: true }).last()).toBeInViewport({ ratio: 1 });
   await expect(call.frame.getByText("Answered by the agent main")).toBeVisible();
   await call.frame.getByText("Switched off", { exact: true }).click();
