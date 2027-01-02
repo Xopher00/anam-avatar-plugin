@@ -68,15 +68,6 @@ interface CallContext {
 
 const MAX_REJOINS = 10;
 
-/** What the browser has of the live picture and sound, for the log: a "muted" track gets no data from Anam. */
-function liveMedia() {
-  const video = document.querySelector<HTMLVideoElement>("#anam-live");
-  if (!video) return "no picture element";
-  const tracks = video.srcObject instanceof MediaStream ? video.srcObject.getTracks() : [];
-  return [`time ${video.currentTime.toFixed(1)}`, `width ${video.videoWidth}`, video.paused ? "paused" : "playing", video.muted ? "sound off" : "sound on",
-    ...tracks.map(({ kind, muted, readyState }) => `${kind} ${readyState}${muted ? " muted" : ""}`)].join(", ");
-}
-
 /** One connect attempt. Resolves on SESSION_READY, rejects if the
  *  session closes or streaming fails before that. SDK events after
  *  ready keep flowing to the machine through `send`. */
@@ -97,7 +88,6 @@ async function connectOnce(
       ready = true;
       host.sessionOpened(id);
       void host.log(`live ${persona.id} ${id}`);
-      setTimeout(() => void host.log(`after 5 s ${persona.id} ${id}: ${liveMedia()}`), 5_000);
       resolve(id);
     });
     client.addListener(AnamEvent.MESSAGE_STREAM_EVENT_RECEIVED, ({ role }) => {
@@ -350,9 +340,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
   const chatAgent = /^agent:([^:]+):/.exec(opening.chatKey ?? "")?.[1];
   const [picked, setPicked] = useState<string>();
   const pick = (id: string) => { setPicked(id); chooseId(id); };
-  // An agent can have more faces. Its own, with its name, comes before the first of the list.
-  const ofAgent = personas.filter((p) => p.agentId === chatAgent);
-  const ofChat = ofAgent.find((p) => p.enabled && p.id === chatAgent) ?? ofAgent.find((p) => p.enabled) ?? ofAgent[0];
+  const ofChat = callable.find((p) => p.agentId === chatAgent) ?? personas.find((p) => p.agentId === chatAgent);
   // Not somebody else's face instead: that would call another agent from this chat.
   const faceless = !!chatAgent && list.isSuccess && !ofChat;
   const chosen = personas.find((p) => p.id === picked) ?? ofChat
@@ -440,9 +428,8 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
           </>
         )}
       </footer>
-      {/* Not before the agents are there: the select would show the first of them, whoever is stored. */}
-      <PersonaSheet open={!!editing && !agents.isPending} onClose={() => setEditing(undefined)} host={host} agentIds={agents.data ?? []}
-        persona={editing?.persona} newFor={faceless ? chatAgent : agents.data?.find((id) => !personas.some((p) => p.agentId === id))}
+      <PersonaSheet open={!!editing} onClose={() => setEditing(undefined)} host={host} agentIds={agents.data ?? []}
+        persona={editing?.persona} newFor={faceless ? chatAgent : undefined}
         onSaved={(saved) => { setEditing(undefined); pick(saved.id); void list.refetch(); }} />
     </div>
   );

@@ -36,7 +36,7 @@ const fromHeader = view() === "header";
 window.__starts = [];
 const answers = {
   personas: () => ({ personas: [["other", "Other"], ["off", "Switched off"], ["long", "A rather long name"], ["main", "Main"]]
-    .map(([id, label]) => ({ id, label, agentId: id === "long" ? "main" : id, enabled: id !== "off", locked: false })) }),
+    .map(([id, label]) => ({ id, label, agentId: id, enabled: id !== "off", locked: false })) }),
   kill_sessions: () => ({ killed: 0, still_live: 0 }),
   start_session: (input) => { window.__starts.push(input); return { sessionToken: "${token}" }; },
   end_session: () => ({ ended: true }),

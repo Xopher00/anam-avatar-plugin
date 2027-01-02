@@ -261,10 +261,7 @@ function registerLlmRoute(api: OpenClawPluginApi) {
         agentId: body.agentId, sessionKey: body.sessionKey,
       }).catch(() => undefined);
       const abort = new AbortController();
-      // Not on `req`: its "close" has passed once the body is read. A turn that goes on
-      // after an interruption holds its chat, and every later question waits behind it.
-      res.on("close", () => { if (!res.writableFinished) abort.abort(); });
-      if (res.destroyed) abort.abort();
+      req.on("close", () => abort.abort());
       let sent = "";
       let started = false;
       const chunk = (content: string, finish: ChatCompletionChunk.Choice["finish_reason"] = null) => {
@@ -367,7 +364,6 @@ const plugin = defineFeaturePlugin({
         return { recorded: true };
       },
       async log({ text }: { text: string }) {
-        console.warn(`anam-avatar call page: ${text}`);
         const { recorded } = await askSupply("POST", "/log", { version: VERSION, line: text }) as { recorded: boolean };
         return { recorded };
       },
