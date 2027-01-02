@@ -13,6 +13,7 @@ import {
   type AnamClient,
 } from "@anam-ai/js-sdk";
 import type { Remote } from "comlink";
+import { MicIcon, MicOffIcon } from "lucide-react";
 import { cn } from "cn";
 import { assign, fromPromise, setup } from "xstate";
 import { useMachine } from "@xstate/react";
@@ -182,6 +183,7 @@ const callMachine = setup({
             replied: false,
             wasLive: false,
             client: undefined,
+            idleVideoUrl: undefined,
           }),
         },
       },
@@ -363,7 +365,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-0 flex-1 justify-center p-2">
-        <PictureBox shape={shape} inCall={inCall} live={live} idleVideoUrl={idleVideoUrl}>
+        <PictureBox persona={chosen} shape={shape} inCall={inCall} live={live} idleVideoUrl={idleVideoUrl}>
           <Captions client={client} />
         </PictureBox>
       </div>
@@ -375,8 +377,9 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
         {inCall ? (
           <div className="flex w-full max-w-lg items-center gap-2">
             {microphone && (
-              <Button variant="secondary" className="rounded-full" onClick={() => send({ type: "MUTE_TOGGLE" })}>
-                {muted ? "Unmute" : "Mute"}
+              <Button size="icon" variant={muted ? "default" : "secondary"} className="rounded-full" aria-label={muted ? "Unmute my microphone" : "Mute my microphone"}
+                onClick={() => send({ type: "MUTE_TOGGLE" })}>
+                {muted ? <MicOffIcon /> : <MicIcon />}
               </Button>
             )}
             <CaptionsToggle />
