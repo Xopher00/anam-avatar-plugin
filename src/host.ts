@@ -33,6 +33,7 @@ export interface Host {
   /** Without it OpenClaw leaves out some of a chat's agent events. */
   follow(sessionKey: string): Promise<void>;
   startSession(input: { persona: string; orientation: Orientation }): Promise<SessionToken>;
+  callShown(inCall: boolean): void;
   sessionOpened(sessionId: string): void;
   endSession(sessionId: string): Promise<void>;
   record(record: CallRecord): Promise<void>;

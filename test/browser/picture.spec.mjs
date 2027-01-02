@@ -30,6 +30,22 @@ test("the live picture plays with sound, and words appear over it for a few seco
   await expect(call.frame.getByText("Nobody sees this.")).toHaveCount(0);
 });
 
+test("the dashboard widget calls the chat's own agent, also where the microphone is refused, and fills a phone", async ({ call }, info) => {
+  await call.page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = () => Promise.reject(new DOMException("Permission denied", "NotAllowedError"));
+  });
+  await call.open("widget");
+  await call.frame.getByRole("button", { name: "Call Main" }).click();
+  await expect(call.status).toHaveText("Listening", { timeout: 15_000 });
+  await expect.poll(call.plays, { timeout: 5_000 }).toBe(true);
+  await expect(call.frame.getByPlaceholder("No microphone here: type")).toBeVisible();
+
+  const { height } = call.page.viewportSize(), heightNow = async () => (await call.page.locator("iframe").boundingBox()).height;
+  expect(await heightNow()).toBe(info.project.name === "phone" ? height : height - 120);
+  await call.frame.getByRole("button", { name: "End call" }).click();
+  await expect.poll(heightNow).toBe(height - 120);
+});
+
 test("a call from a chat's header plays too, after the one tap that opened it", async ({ call }) => {
   await call.open("header");
   await call.page.getByRole("button", { name: "Video call" }).click();
