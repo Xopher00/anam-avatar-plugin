@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, unlabeled]
+  # The job `merge` starts this, because GitHub starts no run for a push that a workflow made.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -30,7 +33,7 @@ jobs:
           mv ./*.tgz package.tgz
           sha256sum package.tgz | cut -d' ' -f1 > package.tgz.sha256
       - uses: actions/upload-artifact@v7
-        if: github.event_name == 'push'
+        if: github.ref == 'refs/heads/main'
         with:
           name: package
           path: package.tgz*
@@ -50,8 +53,50 @@ jobs:
           npx playwright install --with-deps chromium firefox
           npx playwright test
 
+  # The owner's pull request merges by itself. A draft or the label `hold` keeps it open.
+  merge:
+    if: >-
+      github.event_name == 'pull_request'
+      && github.event.pull_request.user.login == github.repository_owner
+      && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [build, browser]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - name: Squash onto main, then publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Asked now, because the pull request can have changed while the checks ran.
+          pull=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER")
+          asked() { jq -r "$1" <<< "$pull"; }
+          keep() { echo "::notice::not merged: $1"; exit 0; }
+          [ "$(asked .state)" = open ] || keep "it is closed already"
+          [ "$(asked .draft)" = false ] || keep "it is a draft"
+          [ "$(asked .base.ref)" = main ] || keep "it does not go to main"
+          [ "$(asked 'any(.labels[]; .name == "hold")')" = false ] || keep "it has the label hold"
+          [ "$(asked .head.sha)" = "$HEAD_SHA" ] || keep "a newer commit has checks of its own"
+          # GITHUB_SHA is the merge that was checked; its first parent is main at that moment.
+          tested=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq '.parents[0].sha')
+          now=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [ "$tested" != "$now" ]; then
+            echo "::error::not merged: main has moved since the checks. Bring the branch up to date: gh api -X PUT repos/$GITHUB_REPOSITORY/pulls/$NUMBER/update-branch"
+            exit 1
+          fi
+          title=$(asked .title)
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/merge" -f merge_method=squash -f sha="$HEAD_SHA" -f commit_title="$title (#$NUMBER)" --jq .message
+          case $title in
+            *'[skip ci]'*) echo "::notice::not published: the title has [skip ci]" ;;
+            *) gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/package.yml/dispatches" -f ref=main ;;
+          esac
+
   publish:
-    if: github.event_name == 'push'
+    if: github.ref == 'refs/heads/main'
     needs: [build]
     runs-on: ubuntu-latest
     permissions:
