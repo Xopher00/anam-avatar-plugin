@@ -31,7 +31,7 @@ const PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content
 import plugin from "/panel.js";
 const fromHeader = location.hash === "#header";
 const answers = {
-  personas: () => ({ personas: [{ id: "main", label: "Main", agentId: "main", enabled: true, locked: false }] }),
+  personas: () => ({ personas: [["other", "Other"], ["main", "Main"]].map(([id, label]) => ({ id, label, agentId: id, enabled: true, locked: false })) }),
   kill_sessions: () => ({ killed: 0, still_live: 0 }),
   start_session: () => ({ sessionToken: "${token}" }),
   end_session: () => ({ ended: true }),
@@ -51,9 +51,10 @@ plugin.activate({
   ui: {
     registerNavigation() {},
     registerPanel() {},
+    registerWidget(widget) { if (location.hash === "#widget") widget.mount(document.body, { host, props: chat }); },
     registerPage(page) {
       pages[page.id] = page;
-      if (!fromHeader) page.mount(document.body, { host, props: chat });
+      if (!location.hash) page.mount(document.body, { host, props: chat });
     },
     registerAction(action) {
       if (!fromHeader) return;

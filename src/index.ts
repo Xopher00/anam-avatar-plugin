@@ -13,7 +13,7 @@ import { createRemoteJWKSet, jwtVerify } from "jose";
 import { readJsonBodyWithLimit } from "openclaw/plugin-sdk/webhook-request-guards";
 import { isSilentReplyText } from "openclaw/plugin-sdk/reply-runtime";
 import type { ChatCompletionChunk } from "openai/resources/chat/completions/completions";
-import { contract } from "./contract.js";
+import { CALL_WIDGET, contract } from "./contract.js";
 import type { CallRecord } from "./host.js";
 import { SAVE_PERSONA, fromSupply, toSupply, type SavePersona, type SupplyPersona } from "./personas.js";
 import { VERSION } from "./version.js";
@@ -328,6 +328,14 @@ const plugin = defineFeaturePlugin({
       {}) as PluginConfig;
     registerCallPage(api);
     registerLlmRoute(api);
+    api.session.controls.registerControlUiDescriptor({
+      surface: "widget",
+      id: CALL_WIDGET,
+      label: "Video call",
+      description: "A video call with this chat's agent.",
+      icon: "video",
+      requiredScopes: ["operator.write"],
+    });
     const askSupply = async (method: string, path: string, body?: unknown) => {
       const supplyUrl = config.supplyUrl ?? process.env.ANAM_SUPPLY_URL;
       if (!supplyUrl) throw new Error("anam-avatar: set plugins.entries.anam-avatar.config.supplyUrl");

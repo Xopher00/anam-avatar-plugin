@@ -2,7 +2,7 @@
 import { expose } from "comlink";
 import { defineControlUiPlugin, type ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { createFeatureClient } from "openclaw/plugin-sdk/feature-contract";
-import { contract } from "./contract.js";
+import { CALL_WIDGET, contract } from "./contract.js";
 import type { AgentEvent, CallRecord, Host } from "./host.js";
 import { SAVE_PERSONA, type PersonaRecord } from "./personas.js";
 import { VERSION } from "./version.js";
@@ -150,6 +150,8 @@ export default defineControlUiPlugin({
     host.ui.registerNavigation({ id: "avatar", label: "Anam Avatar", page: { id: "avatar" }, icon: "video" });
     host.ui.registerPage(page);
     host.ui.registerPanel({ ...page, id: "call", icon: "video" });
+    // A chat's dashboard is the one page of ours that OpenClaw's Android app can show.
+    host.ui.registerWidget({ ...page, id: CALL_WIDGET, label: "Video call" });
     host.ui.registerAction({
       id: "open-call",
       label: "Video call",

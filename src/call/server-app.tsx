@@ -6,7 +6,7 @@
 // server-side, createClient(sessionToken), streamToVideoElement,
 // SESSION_READY is the live signal. Lifecycle mechanics are XState's;
 // rejoin backoff is p-retry's. No hand-rolled flags or timers.
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import {
   AnamEvent, ConnectionClosedCode, createClient, MessageRole,
@@ -39,6 +39,7 @@ type CallEvent =
   | { type: "START"; persona: PersonaRecord; shape: Orientation }
   | { type: "STOP" }
   | { type: "CLIENT"; client: AnamClient }
+  | { type: "MICROPHONE"; microphone: boolean }
   | { type: "IDLE_VIDEO"; url: string }
   | { type: "PERSONA_SPEAKING" }
   | { type: "USER_STARTED" }
@@ -54,6 +55,7 @@ interface CallContext {
   shape: Orientation;
   client?: AnamClient;
   status: string;
+  microphone: boolean;
   muted: boolean;
   idleVideoUrl?: string;
   rejoins: number;
@@ -68,11 +70,12 @@ const MAX_REJOINS = 10;
  *  ready keep flowing to the machine through `send`. */
 async function connectOnce(
   host: Remote<Host>, persona: PersonaRecord, shape: Orientation,
-  send: (event: CallEvent) => void,
+  send: (event: CallEvent) => void, microphone: boolean,
 ): Promise<string> {
   const { sessionToken, idleVideoUrl } = await host.startSession({ persona: persona.id, orientation: shape });
   if (idleVideoUrl) send({ type: "IDLE_VIDEO", url: idleVideoUrl });
-  const client = createClient(sessionToken);
+  const client = createClient(sessionToken, { disableInputAudio: !microphone });
+  send({ type: "MICROPHONE", microphone });
   send({ type: "CLIENT", client });
   void host.log(`joining ${persona.id}`);
   return new Promise<string>((resolve, reject) => {
@@ -95,11 +98,18 @@ async function connectOnce(
     client.addListener(AnamEvent.CONNECTION_CLOSED, (code: ConnectionClosedCode, details?: string) => {
       void host.log(`closed ${persona.id}: ${code}${details ? ` ${details}` : ""}`);
       if (ready) send({ type: "CLOSED", code, details });
-      else reject(new Error(`Could not connect: ${code}`));
+      else reject(new Error(`Could not connect: ${code}`, { cause: code }));
     });
     client.streamToVideoElement("anam-live").catch(reject);
   });
 }
+
+// Anam's SDK closes the whole session when the microphone is refused.
+const connect = (...call: [Remote<Host>, PersonaRecord, Orientation, (event: CallEvent) => void]) =>
+  connectOnce(...call, true).catch((error: Error) => {
+    if (error.cause !== ConnectionClosedCode.MICROPHONE_PERMISSION_DENIED) throw error;
+    return connectOnce(...call, false);
+  });
 
 /** End whatever session the SDK still holds, then local teardown. */
 function hangUp(context: CallContext) {
@@ -119,7 +129,7 @@ const callMachine = setup({
         retries: number; send: (event: CallEvent) => void;
       };
     }) => pRetry(
-      () => connectOnce(input.host, input.persona, input.shape, input.send),
+      () => connect(input.host, input.persona, input.shape, input.send),
       {
         retries: input.retries,
         minTimeout: 2000,
@@ -150,6 +160,7 @@ const callMachine = setup({
     host: input.host,
     shape: "portrait",
     status: "Not in a call",
+    microphone: true,
     muted: false,
     rejoins: 0,
     replied: false,
@@ -157,6 +168,7 @@ const callMachine = setup({
   }),
   on: {
     CLIENT: { actions: assign({ client: ({ event }) => event.client }) },
+    MICROPHONE: { actions: assign({ microphone: ({ event }) => event.microphone }) },
     IDLE_VIDEO: { actions: assign({ idleVideoUrl: ({ event }) => event.url }) },
     WARNING: { actions: assign({ status: ({ event }) => event.text }) },
   },
@@ -314,23 +326,30 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
   const personas = list.data ?? [];
   const lastId = useLastPersona((state) => state.id);
   const chooseId = useLastPersona((state) => state.choose);
-  const chosen = personas.find((p) => p.id === lastId && p.enabled)
-    ?? personas.find((p) => p.enabled);
+  const callable = personas.filter((p) => p.enabled);
+  // In a chat its own agent answers, until somebody else is picked on this page.
+  const chatAgent = /^agent:([^:]+):/.exec(opening.chatKey ?? "")?.[1];
+  const [picked, setPicked] = useState<string>();
+  const pick = (id: string) => { setPicked(id); chooseId(id); };
+  const ofChat = callable.find((p) => p.agentId === chatAgent);
+  const chosen = callable.find((p) => p.id === picked) ?? ofChat ?? callable.find((p) => p.id === lastId) ?? callable[0];
   const [editing, setEditing] = useState<{ persona?: PersonaRecord }>();
   const [typed, setTyped] = useState("");
   const shape = useSyncExternalStore(onOrientation, orientation);
   const [state, send] = useMachine(callMachine, { input: { host } });
-  const { status, client, muted, idleVideoUrl } = state.context;
+  const { status, client, microphone, muted, idleVideoUrl } = state.context;
   const inCall = !state.matches("idle");
   const live = state.matches("live");
 
   useEffect(() => () => { send({ type: "STOP" }); }, [send]);
+  const wanted = useRef(opening.startAtOnce);
   useEffect(() => {
-    if (opening.startAtOnce && chosen && state.matches("idle")) {
-      send({ type: "START", persona: chosen, shape });
-    }
+    if (!wanted.current || !list.isSuccess) return;
+    wanted.current = false;
+    const persona = chatAgent ? ofChat : chosen;
+    if (persona) send({ type: "START", persona, shape });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [opening.startAtOnce, chosen?.id]);
+  }, [list.isSuccess]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -346,16 +365,18 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
         </div>
         {inCall ? (
           <div className="flex w-full max-w-lg items-center gap-2">
-            <Button variant="secondary" className="rounded-full" onClick={() => send({ type: "MUTE_TOGGLE" })}>
-              {muted ? "Unmute" : "Mute"}
-            </Button>
+            {microphone && (
+              <Button variant="secondary" className="rounded-full" onClick={() => send({ type: "MUTE_TOGGLE" })}>
+                {muted ? "Unmute" : "Mute"}
+              </Button>
+            )}
             <CaptionsToggle />
             <form className="min-w-0 flex-1" onSubmit={(event) => {
               event.preventDefault();
               if (typed.trim()) send({ type: "SEND", text: typed.trim() });
               setTyped("");
             }}>
-              <input value={typed} onChange={(event) => setTyped(event.target.value)} placeholder="Type instead"
+              <input value={typed} onChange={(event) => setTyped(event.target.value)} placeholder={microphone ? "Type instead" : "No microphone here: type"}
                 className="h-10 w-full rounded-full border bg-transparent px-4" />
             </form>
             <Button variant="destructive" className="rounded-full" onClick={() => send({ type: "STOP" })}>End call</Button>
@@ -364,7 +385,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
           <>
             <nav aria-label="Personas" className="flex max-w-full items-center gap-2">
               <ToggleGroup type="single" variant="outline" size="lg" spacing={2} value={chosen?.id ?? ""}
-                onValueChange={(id) => { if (id) chooseId(id); }}
+                onValueChange={(id) => { if (id) pick(id); }}
                 className="min-w-0 overflow-x-auto">
                 {personas.map(({ id, label, enabled }) => (
                   <ToggleGroupItem key={id} value={id} className={cn(!enabled && "opacity-50")}>{label}</ToggleGroupItem>
@@ -384,7 +405,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
       </footer>
       <PersonaSheet open={!!editing} onClose={() => setEditing(undefined)} host={host} agentIds={agents.data ?? []}
         persona={editing?.persona}
-        onSaved={(saved) => { setEditing(undefined); chooseId(saved.id); void list.refetch(); }} />
+        onSaved={(saved) => { setEditing(undefined); pick(saved.id); void list.refetch(); }} />
     </div>
   );
 }
