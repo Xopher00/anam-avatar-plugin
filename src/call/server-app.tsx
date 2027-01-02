@@ -338,6 +338,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
   const inCall = !state.matches("idle");
   const live = state.matches("live");
 
+  useEffect(() => { void host.callShown(inCall); }, [host, inCall]);
   useEffect(() => () => { send({ type: "STOP" }); }, [send]);
   const wanted = useRef(opening.startAtOnce);
   useEffect(() => {

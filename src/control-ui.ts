@@ -83,29 +83,47 @@ function followAgent(host: ControlUiHost) {
   return { offered, stop() { stopEvents(); unfollow(); } };
 }
 
+// OpenClaw's side panel is a flex row: without a width the frame is 0 pixels wide there.
+const FRAME_STYLE = "display:block;width:100%;height:calc(100dvh - 120px);max-height:100%;border:0;border-radius:16px";
+
 function callFrame() {
   const frame = document.createElement("iframe");
   frame.src = `/plugins/anam-avatar/call?v=${VERSION}`;
   frame.allow = "microphone; autoplay; fullscreen";
   frame.title = "Video call";
-  // OpenClaw's side panel is a flex row: without a width the frame is 0 pixels wide there.
-  frame.style.cssText = "display:block;width:100%;height:calc(100dvh - 120px);max-height:100%;min-height:320px;border:0;border-radius:16px";
+  frame.style.cssText = FRAME_STYLE;
   return frame;
+}
+
+/** A popover is drawn over the whole page, and the frame in it does not load again. */
+function fillScreen(frame: HTMLIFrameElement, fill: boolean) {
+  if (fill === frame.hasAttribute("popover")) return;
+  if (fill) {
+    frame.popover = "manual";
+    frame.showPopover();
+    Object.assign(frame.style, { inset: "0", width: "100vw", height: "100dvh", maxWidth: "none", maxHeight: "none", borderRadius: "0" });
+  } else {
+    frame.removeAttribute("popover");
+    frame.style.cssText = FRAME_STYLE;
+  }
 }
 
 interface View { host: ControlUiHost; props?: { sessionKey?: string } }
 
 // OpenClaw cuts the view's own host before it disposes of the view, so the end of a call needs the plugin's.
-function mount(container: HTMLElement, { host, props }: View, pluginHost: ControlUiHost) {
+function mount(container: HTMLElement, { host, props }: View, pluginHost: ControlUiHost, isWidget = false) {
   const startAtOnce = callRequested;
   callRequested = false;
   const feature = featureOf(host);
+  const frame = callFrame();
   const call = keepCall(featureOf(pluginHost));
   const agent = followAgent(host);
   const offered: Host = {
     ...call.offered,
     ...agent.offered,
     open: () => ({ version: VERSION, startAtOnce, ...(props?.sessionKey ? { chatKey: props.sessionKey } : {}) }),
+    // On a phone a dashboard is a half sheet, too low for a face.
+    callShown: (inCall) => { if (isWidget) fillScreen(frame, inCall && matchMedia("(pointer: coarse)").matches); },
     async log(text) {
       console.warn(`anam-avatar: ${text}`);
       await feature.invoke("log", { text: text.slice(0, 1000) }).catch(() => {});
@@ -119,7 +137,6 @@ function mount(container: HTMLElement, { host, props }: View, pluginHost: Contro
     },
   };
 
-  const frame = callFrame();
   // A channel for each load, not the shared window: there a page opened earlier would answer too.
   let port: MessagePort | undefined;
   frame.onload = () => {
@@ -151,7 +168,7 @@ export default defineControlUiPlugin({
     host.ui.registerPage(page);
     host.ui.registerPanel({ ...page, id: "call", icon: "video" });
     // A chat's dashboard is the one page of ours that OpenClaw's Android app can show.
-    host.ui.registerWidget({ ...page, id: CALL_WIDGET, label: "Video call" });
+    host.ui.registerWidget({ id: CALL_WIDGET, label: "Video call", mount: (container: HTMLElement, view: View) => mount(container, view, host, true) });
     host.ui.registerAction({
       id: "open-call",
       label: "Video call",
