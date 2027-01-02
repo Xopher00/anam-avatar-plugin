@@ -80,7 +80,7 @@ test("a call from a chat mints its session with the chat's key, and the sidebar 
   });
   // The sidebar page has no chat: minting must send no sessionKey.
   await call.open("sidebar");
-  const base = call.page.url().replace(/\/#?$/, "");
+  const base = call.page.url().split("#")[0].replace(/\/$/, "");
   await call.frame.getByRole("button", { name: "Call Other" }).click();
   await expect(call.status).toHaveText("Listening", { timeout: 10_000 });
   await expect.poll(lastStart, { timeout: 5_000 }).toEqual({ persona: "other" });
