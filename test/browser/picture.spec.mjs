@@ -46,6 +46,22 @@ test("the dashboard widget calls the chat's own agent, also where the microphone
   await expect.poll(heightNow).toBe(height - 120);
 });
 
+test("the chosen face is in view, and one that is switched off can be picked and edited", async ({ call }) => {
+  await call.open();
+  await expect(call.frame.getByText("Main", { exact: true }).last()).toBeInViewport({ ratio: 1 });
+  await expect(call.frame.getByText("Answered by the agent main")).toBeVisible();
+  await call.frame.getByText("Switched off", { exact: true }).click();
+  await expect(call.frame.getByRole("button", { name: "Call Switched off" })).toBeDisabled();
+  await call.frame.getByRole("button", { name: "Edit this persona" }).click();
+  await expect(call.frame.getByRole("heading", { name: "Edit Switched off" })).toBeVisible();
+});
+
+test("a chat whose agent has no face offers nobody else's", async ({ call }) => {
+  await call.open("faceless");
+  await expect(call.frame.getByText("The agent nobody has no face yet.")).toBeVisible();
+  await expect(call.frame.getByRole("button", { name: /^Call / })).toHaveCount(0);
+});
+
 test("a call from a chat's header plays too, after the one tap that opened it", async ({ call }) => {
   await call.open("header");
   await call.page.getByRole("button", { name: "Video call" }).click();

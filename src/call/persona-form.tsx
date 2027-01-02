@@ -28,8 +28,8 @@ interface Values {
   expressivity: string; enabled: boolean; locked: boolean; picture?: FileList;
 }
 
-const valuesOf = (persona: PersonaRecord | undefined, agentIds: string[]): Values => ({
-  label: "", agentId: agentIds[0] ?? "", voiceId: "", presetStyle: "", directorNotes: "", idleNotes: "", enabled: true, locked: false,
+const valuesOf = (persona: PersonaRecord | undefined, agentId = ""): Values => ({
+  label: "", agentId, voiceId: "", presetStyle: "", directorNotes: "", idleNotes: "", enabled: true, locked: false,
   ...persona, expressivity: persona?.expressivity?.toString() ?? "",
 });
 
@@ -51,10 +51,10 @@ async function save(host: Remote<Host>, persona: PersonaRecord | undefined, valu
   });
 }
 
-interface FormProps { host: Remote<Host>; agentIds: string[]; persona?: PersonaRecord; onSaved(saved: PersonaRecord): void }
+interface FormProps { host: Remote<Host>; agentIds: string[]; persona?: PersonaRecord; newFor?: string; onSaved(saved: PersonaRecord): void }
 
-function PersonaForm({ host, agentIds, persona, onSaved }: FormProps) {
-  const { register, control, watch, handleSubmit, formState: { errors } } = useForm<Values>({ defaultValues: valuesOf(persona, agentIds) });
+function PersonaForm({ host, agentIds, persona, newFor, onSaved }: FormProps) {
+  const { register, control, watch, handleSubmit, formState: { errors } } = useForm<Values>({ defaultValues: valuesOf(persona, newFor ?? agentIds[0]) });
   const saving = useMutation({ mutationFn: (values: Values) => save(host, persona, values), onSuccess: onSaved });
   const missingAgent = persona && !agentIds.includes(persona.agentId) ? persona.agentId : undefined;
   return (
