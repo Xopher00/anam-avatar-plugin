@@ -378,7 +378,8 @@ const plugin = defineFeaturePlugin({
           voices: voices.map(({ id, displayName, sampleUrl }) => ({ id, name: displayName ?? id, ...(sampleUrl ? { sampleUrl } : {}) })),
         };
       },
-      async start_session(input: { persona: string; orientation: "portrait" | "landscape" }) {
+      async start_session(input: { persona: string; orientation: "portrait" | "landscape"; sessionKey?: string }) {
+        // The whole input goes to supply's /session, which takes an optional sessionKey.
         const answer = await askSupply("POST", "/session", input);
         const { sessionToken, idleVideoUrl, faceState } = answer as
           { sessionToken: string; idleVideoUrl?: string | null; faceState?: string };

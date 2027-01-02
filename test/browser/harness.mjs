@@ -26,15 +26,19 @@ async function bundle(entry, options) {
   return result.outputFiles[0].text;
 }
 
-// In "/#header" the call page is not there until the chat's own button is pressed.
+// The chat view comes from the address: "#widget" is a chat's dashboard,
+// "" the sidebar page with no chat. In "#header" the call page is not
+// there until the chat's own button is pressed.
 const PAGE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><body style="margin:0"><script type="module">
 import plugin from "/panel.js";
-const fromHeader = location.hash === "#header";
+const view = () => location.hash.replace(/^#/, "");
+const fromHeader = view() === "header";
+window.__starts = [];
 const answers = {
   personas: () => ({ personas: [["other", "Other"], ["off", "Switched off"], ["long", "A rather long name"], ["main", "Main"]]
     .map(([id, label]) => ({ id, label, agentId: id, enabled: id !== "off", locked: false })) }),
   kill_sessions: () => ({ killed: 0, still_live: 0 }),
-  start_session: () => ({ sessionToken: "${token}" }),
+  start_session: (input) => { window.__starts.push(input); return { sessionToken: "${token}" }; },
   end_session: () => ({ ended: true }),
   handover: () => ({ recorded: true }),
   log: () => ({ recorded: true }),
@@ -45,17 +49,20 @@ const host = {
   agents: { rows: [{ id: "main" }], refresh: async () => {} },
   onEvent: () => () => {},
 };
-const pages = {}, chat = { sessionKey: location.hash === "#faceless" ? "agent:nobody:chat" : "agent:main:chat" };
+const pages = {}, chat = { sessionKey: view() === "faceless" ? "agent:nobody:chat" : "agent:main:chat" };
 plugin.activate({
   ...host,
   navigation: { openPage: ({ id, params }) => pages[id].mount(document.body, { host, props: params }) },
   ui: {
     registerNavigation() {},
     registerPanel() {},
-    registerWidget(widget) { if (location.hash === "#widget") widget.mount(document.body, { host, props: chat }); },
+    registerWidget(widget) { if (view() === "widget") widget.mount(document.body, { host, props: chat }); },
     registerPage(page) {
       pages[page.id] = page;
-      if (!location.hash || location.hash === "#faceless") page.mount(document.body, { host, props: chat });
+      // "#sidebar" is the sidebar page with no chat at all; "" is a chat
+      // view. In "#widget" and "#header" the page mounts itself.
+      if (view() === "sidebar") page.mount(document.body, { host, props: {} });
+      else if (!view() || view() === "faceless") page.mount(document.body, { host, props: chat });
     },
     registerAction(action) {
       if (!fromHeader) return;
