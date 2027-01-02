@@ -102,7 +102,7 @@ test("a call from a chat mints its session with the chat's key, and the sidebar 
   // Another agent's face on this page never takes the chat's key.
   await call.page.goto(`${base}/#widget`);
   await call.page.reload();
-  await call.frame.getByRole("button", { name: "Other", exact: true }).click();
+  await call.frame.getByText("Other", { exact: true }).click();
   await call.frame.getByRole("button", { name: "Call Other" }).click();
   await expect(call.status).toHaveText("Listening", { timeout: 15_000 });
   await expect.poll(lastStart, { timeout: 5_000 }).toEqual({ persona: "other" });
