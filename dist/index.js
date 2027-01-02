@@ -254,7 +254,12 @@ function registerLlmRoute(api) {
                 agentId: body.agentId, sessionKey: body.sessionKey,
             }).catch(() => undefined);
             const abort = new AbortController();
-            req.on("close", () => abort.abort());
+            // Not on `req`: its "close" has passed once the body is read. A turn that goes on
+            // after an interruption holds its chat, and every later question waits behind it.
+            res.on("close", () => { if (!res.writableFinished)
+                abort.abort(); });
+            if (res.destroyed)
+                abort.abort();
             let sent = "";
             let started = false;
             const chunk = (content, finish = null) => {
