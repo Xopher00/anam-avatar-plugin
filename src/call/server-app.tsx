@@ -37,7 +37,7 @@ const useLastPersona = create<{ id?: string; choose: (id: string) => void }>()(
 );
 
 type CallEvent =
-  | { type: "START"; persona: PersonaRecord; shape: Orientation }
+  | { type: "START"; persona: PersonaRecord; shape: Orientation; sessionKey?: string }
   | { type: "STOP" }
   | { type: "CLIENT"; client: AnamClient }
   | { type: "MICROPHONE"; microphone: boolean }
@@ -123,7 +123,7 @@ function hangUp(context: CallContext) {
 }
 
 const callMachine = setup({
-  types: {} as { context: CallContext; events: CallEvent; input: { host: Remote<Host>; sessionKey?: string } },
+  types: {} as { context: CallContext; events: CallEvent; input: { host: Remote<Host> } },
   actors: {
     join: fromPromise(async ({ input }: {
       input: {
@@ -160,7 +160,7 @@ const callMachine = setup({
   initial: "idle",
   context: ({ input }) => ({
     host: input.host,
-    sessionKey: input.sessionKey,
+    sessionKey: undefined,
     shape: "portrait",
     status: "Not in a call",
     microphone: true,
@@ -184,6 +184,7 @@ const callMachine = setup({
             persona: ({ event }) => event.persona,
             shape: ({ event }) => event.shape,
             status: "Connecting…",
+            sessionKey: ({ event }) => event.sessionKey,
             rejoins: 0,
             replied: false,
             wasLive: false,
@@ -348,8 +349,8 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
   const [typed, setTyped] = useState("");
   const shape = useSyncExternalStore(onOrientation, orientation);
   // In a chat, only that chat's own agent answers it; the sidebar page has no chat.
-  const sessionKey = chatAgent && chosen?.agentId === chatAgent ? opening.chatKey : undefined;
-  const [state, send] = useMachine(callMachine, { input: { host, sessionKey } });
+  const keyFor = (persona: PersonaRecord) => chatAgent && persona.agentId === chatAgent ? opening.chatKey : undefined;
+  const [state, send] = useMachine(callMachine, { input: { host } });
   const { status, client, microphone, muted, idleVideoUrl } = state.context;
   const inCall = !state.matches("idle");
   const live = state.matches("live");
@@ -361,7 +362,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
     if (!wanted.current || !list.isSuccess) return;
     wanted.current = false;
     const persona = chatAgent ? ofChat : chosen;
-    if (persona?.enabled) send({ type: "START", persona, shape });
+    if (persona?.enabled) send({ type: "START", persona, shape, sessionKey: keyFor(persona) });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [list.isSuccess]);
 
@@ -420,7 +421,7 @@ function Call({ host, opening }: { host: Remote<Host>; opening: Opening }) {
             </nav>
             {chosen && (
               <Button size="lg" className="rounded-full px-8" disabled={!chosen.enabled}
-                onClick={() => send({ type: "START", persona: chosen, shape })}>
+                onClick={() => send({ type: "START", persona: chosen, shape, sessionKey: keyFor(chosen) })}>
                 Call {chosen.label}
               </Button>
             )}
