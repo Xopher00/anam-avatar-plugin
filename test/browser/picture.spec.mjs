@@ -1,20 +1,33 @@
 import { expect, test } from "./harness.mjs";
 
-test("the live picture plays with sound, and keeps its size while words come in", async ({ call }, info) => {
+test("the live picture plays with sound, and words appear over it for a few seconds", async ({ call }, info) => {
   await call.open();
   await call.frame.getByRole("button", { name: "Call Main" }).click();
   await expect(call.status).toHaveText("Listening", { timeout: 10_000 });
   await expect.poll(call.plays, { timeout: 5_000 }).toBe(true);
 
-  const height = async () => Math.round((await call.frame.getByTestId("picture").boundingBox()).height);
-  const before = await height();
-  const lines = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
-  for (const line of lines) {
-    await call.anam.hears(line);
-    await expect(call.frame.getByText(line, { exact: true })).toBeInViewport();
-  }
-  expect(await height()).toBe(before);
+  const picture = call.frame.getByTestId("picture"), before = await picture.boundingBox();
+  const inside = async (words) => {
+    const bubble = await call.frame.getByText(words).boundingBox();
+    return bubble.y > before.y + before.height / 2 && bubble.y + bubble.height <= before.y + before.height
+      && bubble.x >= before.x && bubble.x + bubble.width <= before.x + before.width;
+  };
+  await call.anam.says("user", "What is the weather like in Helsinki today?");
+  await expect(call.status).toHaveText("Listening");
+  await call.anam.says("persona", "It is cold and clear, ", { id: "p1", end: false });
+  await call.anam.says("persona", "about ten degrees below zero.", { id: "p1" });
+  await expect(call.status).toHaveText("Speaking");
+  await expect.poll(() => inside("It is cold and clear, about ten degrees below zero.")).toBe(true);
+  await expect.poll(() => inside("What is the weather like")).toBe(true);
   await call.page.screenshot({ path: info.outputPath("call.png") });
+  expect(await picture.boundingBox()).toEqual(before);
+  for (const name of ["Mute", "End call"]) await expect(call.frame.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(call.frame.getByText("about ten degrees")).toHaveCount(0, { timeout: 7_000 });
+
+  await call.frame.getByRole("button", { name: "Captions" }).click();
+  await call.anam.says("persona", "Nobody sees this.");
+  await call.page.waitForTimeout(500);
+  await expect(call.frame.getByText("Nobody sees this.")).toHaveCount(0);
 });
 
 test("a call from a chat's header plays too, after the one tap that opened it", async ({ call }) => {
